@@ -82,3 +82,4 @@ check_x16.log
 *.D81
 *.PRG
 __pycache__/
+!scripts/m65n/*.py
