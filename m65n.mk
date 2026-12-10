@@ -5,7 +5,7 @@
 #   make TARGET=m65n [M65FLAGS="-D ..."] [M65NFILL=fill]   bin/m65n/ANOTHER.PRG (the game, native)
 #       options (M65FLAGS): -D M65N_PATCH=1 (loader applies upstream's optional patch of resource $15),
 #       -D M65N_START_PART=n (test builds: start part n), -D M65N_PACE_REL=1 (relative pacing, the original's)
-#       M65NFILL: polygon module src/m65n/$(M65NFILL).s (default fillstub: draws nothing)
+#       M65NFILL: polygon module src/m65n/$(M65NFILL).s (default fill; fillstub draws nothing)
 #   make TARGET=m65n m65ncheck       static check: stock I/O and memory only (iocheck.py)
 #   make TARGET=m65n ldrtest         bin/m65n/LDRTEST.PRG (patch off) and LDRTESTP.PRG (patch on)
 #   make TARGET=m65n known DATA=dir  src/m65n/known.inc from the user's MS-DOS data files (sizes / CRC-32 only)
@@ -31,7 +31,7 @@ SRCDIR ?= src
 M65NBIN  ?= bin/m65n
 M65NOBJ  := $(M65NBIN)/obj
 M65NINC  := $(M65NBIN)/inc
-M65NFILL ?= fillstub
+M65NFILL ?= fill
 M65N_ASMINC ?= $(dir $(shell $(CL65) --print-target-path))asminc
 
 # ---- the game ------------------------------------------------------------------------------------------
