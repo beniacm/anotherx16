@@ -4,8 +4,9 @@
 #
 #   make TARGET=m65n [M65FLAGS="-D ..."] [M65NFILL=fill]   bin/m65n/ANOTHER.PRG (the game, native)
 #       options (M65FLAGS): -D M65N_PATCH=1 (loader applies upstream's optional patch of resource $15),
-#       -D M65N_START_PART=n (test builds: start part n), -D M65N_PACE_ABS=1 (absolute timeline pacing)
+#       -D M65N_START_PART=n (test builds: start part n), -D M65N_PACE_REL=1 (relative pacing, the original's)
 #       M65NFILL: polygon module src/m65n/$(M65NFILL).s (default fillstub: draws nothing)
+#   make TARGET=m65n m65ncheck       static check: stock I/O and memory only (iocheck.py)
 #   make TARGET=m65n ldrtest         bin/m65n/LDRTEST.PRG (patch off) and LDRTESTP.PRG (patch on)
 #   make TARGET=m65n known DATA=dir  src/m65n/known.inc from the user's MS-DOS data files (sizes / CRC-32 only)
 #   make -f m65n.mk sndtest [SNDFLAGS="-D SND_LOG=1"] [GENFLAGS="--detune 1.03"] [OUTDIR=bin/m65n_sndtest]
@@ -36,14 +37,19 @@ M65N_ASMINC ?= $(dir $(shell $(CL65) --print-target-path))asminc
 # ---- the game ------------------------------------------------------------------------------------------
 # upstream engine sources (65C02 code, TARGET_M65N paths) and the native modules (45GS02)
 M65N_UP  := main engine tasks opcodes input text
-M65N_NAT := m65n/boot m65n/sys m65n/vid m65n/res m65n/$(M65NFILL) m65n/loader m65n/audiodma m65/input65
+M65N_NAT := m65n/boot m65n/sys m65n/vid m65n/res m65n/joy m65n/dmafar m65n/$(M65NFILL) m65n/loader m65n/audiodma m65/input65
 M65N_DEFS := -D TARGET_M65=1 -D TARGET_M65N=1 -D M65_MIXER=1 $(M65FLAGS)
 M65N_UPFLAGS  := --cpu 65c02 -t cx16 -I $(M65NINC) -I inc/m65n -I inc/m65 -I inc -I $(SRCDIR) -g $(M65N_DEFS)
 M65N_NATFLAGS := --cpu 4510 -I $(M65NINC) -I $(SRCDIR) -I $(SRCDIR)/m65n -I inc/m65n -I inc/m65 -I inc -g $(M65N_DEFS)
 M65N_OBJS := $(addprefix $(M65NOBJ)/,$(addsuffix .o,$(M65N_UP) $(M65N_NAT)))
-M65N_GEN  := $(M65NINC)/cx16.inc $(M65NINC)/m65n/sndconst.inc $(M65NINC)/m65n/font_orig.inc
+M65N_GEN  := $(M65NINC)/cx16.inc $(M65NINC)/m65n/sndconst.inc $(M65NINC)/m65n/font_orig.inc \
+             $(M65NINC)/m65n/input_tab.inc
 
-.PHONY: m65n ldrtest known
+.PHONY: m65n m65ncheck ldrtest known
+
+# criterion (i): stock registers / memory only (scripts/m65n/iocheck.py on the listings of the last build)
+m65ncheck: $(M65NBIN)/ANOTHER.PRG
+	$(PYTHON) scripts/m65n/iocheck.py $(shell find $(M65NOBJ) -name '*.lst')
 
 m65n: $(M65NBIN)/ANOTHER.PRG
 
@@ -66,6 +72,12 @@ $(M65NINC)/m65n/sndconst.inc: scripts/m65/gen_dma_inc.py
 $(M65NINC)/m65n/font_orig.inc: scripts/m65n/gen_font.py $(SRCDIR)/text.s
 	@mkdir -p $(dir $@)
 	$(PYTHON) scripts/m65n/gen_font.py $(SRCDIR)/text.s $@
+
+# test builds: M65NINPUT='[[t0_ms, t1_ms, bits], ...]' (awref.py --input) with -D M65N_INPUT=1
+M65NINPUT ?= []
+$(M65NINC)/m65n/input_tab.inc: scripts/m65n/gen_input.py FORCE_M65N
+	@mkdir -p $(dir $@)
+	$(PYTHON) scripts/m65n/gen_input.py '$(M65NINPUT)' $@
 
 # (objects are rebuilt every time: options in M65FLAGS change the code, the build takes seconds)
 FORCE_M65N:
@@ -117,8 +129,8 @@ $(SNDINC)/m65n/sndconst.inc: scripts/m65/gen_dma_inc.py FORCE
 $(OUTDIR)/%.o: src/m65n/%.s $(SNDINC)/m65n/sndconst.inc
 	$(AS) $(SNDASFLAGS) -l $(@:.o=.lst) -o $@ $<
 
-$(OUTDIR)/SNDTEST.PRG: $(OUTDIR)/sndtest.o $(OUTDIR)/audiodma.o m65n_sndtest.cfg
-	$(LD) -C m65n_sndtest.cfg -m $(OUTDIR)/sndtest.map -Ln $(OUTDIR)/sndtest.sym -o $@ $(OUTDIR)/sndtest.o $(OUTDIR)/audiodma.o
+$(OUTDIR)/SNDTEST.PRG: $(OUTDIR)/sndtest.o $(OUTDIR)/audiodma.o $(OUTDIR)/dmafar.o m65n_sndtest.cfg
+	$(LD) -C m65n_sndtest.cfg -m $(OUTDIR)/sndtest.map -Ln $(OUTDIR)/sndtest.sym -o $@ $(OUTDIR)/sndtest.o $(OUTDIR)/audiodma.o $(OUTDIR)/dmafar.o
 
 clean-sndtest:
 	rm -rf $(OUTDIR)

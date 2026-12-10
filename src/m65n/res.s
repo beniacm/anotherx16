@@ -18,8 +18,9 @@
 .include "engine.inc"
 .include "resource.inc"
 
-.import dma_run, dma_copy_split, dj_smb, dj_dmb, dj_sstep, dj_dstep, dj_cmd, dj_cnt, dj_src, dj_dst
+.import dma_run, dj_smb, dj_dmb, dj_sstep, dj_dstep, dj_cmd, dj_cnt, dj_src, dj_dst
 .import bitmap_load, init_audio, snd_preload
+.import dfc_copy, dfc_src, dfc_dst, dfc_cnt
 .importzp fp0
 .export init_resources, set_part, load_resource, snd_resolve, read_script_word, m65n_rsb
 .export res_off0, res_off1, res_off2
@@ -218,8 +219,8 @@ bt_hi:
 	rts
 .endproc
 
-; dmajob: copy resource X (fp0 set by res_ptr) to the 28-bit destination in dj_dst / dj_dmb, at most
-; A:Y bytes (A high byte); keeps X
+; copy resource X (fp0 set by res_ptr) to the 28-bit destination in dj_dst / dj_dmb, at most A:Y bytes
+; (A high byte)
 .proc res_copy
 	sta r_lim+1
 	sty r_lim
@@ -241,32 +242,33 @@ len:	lda res_len0,x
 	sta dj_cnt
 	lda res_len1,x
 	sta dj_cnt+1
-go:	lda fp0
-	sta dj_src
-	lda fp0+1
-	sta dj_src+1
-	lda fp0+2
-	and #$0F
-	sta dj_src+2
-	lda fp0+2
-	lsr
-	lsr
-	lsr
-	lsr
-	sta dj_smb
-	lda fp0+3
+go:	ldx #3			; source = fp0 (image), destination = dj_dst / dj_dmb (28-bit)
+:	lda fp0,x
+	sta dfc_src,x
+	dex
+	bpl :-
+	lda dj_cnt
+	sta dfc_cnt
+	lda dj_cnt+1
+	sta dfc_cnt+1
+	lda dj_dst
+	sta dfc_dst
+	lda dj_dst+1
+	sta dfc_dst+1
+	lda dj_dmb
 	asl
 	asl
 	asl
 	asl
-	ora dj_smb
-	sta dj_smb
-	lda #0
-	sta dj_cmd
-	lda #1
-	sta dj_sstep
-	sta dj_dstep
-	jmp dma_copy_split
+	ora dj_dst+2
+	sta dfc_dst+2
+	lda dj_dmb
+	lsr
+	lsr
+	lsr
+	lsr
+	sta dfc_dst+3
+	jmp dfc_copy		; (split at 1 MB boundaries, dmafar.s)
 r_lim:	.word 0
 .endproc
 

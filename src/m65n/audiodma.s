@@ -1449,53 +1449,29 @@ no:	sec
 	rts
 .endproc
 
-; DMA: pr_size bytes from the image (pr_off, 28-bit) to chip RAM pr_a
+; DMA: pr_size bytes from the image (pr_off, 28-bit) to chip RAM pr_a -- through the engine's dfc_copy
+; (src/m65n/dmafar.s), which splits a copy where it crosses a 1 MB boundary (the DMA's addresses wrap
+; inside their megabyte; a sample straddling $8100000 would otherwise be copied wrongly)
+.import dfc_copy, dfc_src, dfc_dst, dfc_cnt
 .proc copy
 	lda pr_size
-	sta sdma_cnt
+	sta dfc_cnt
 	lda pr_size+1
-	sta sdma_cnt+1
-	lda pr_off
-	sta sdma_src
-	lda pr_off+1
-	sta sdma_src+1
-	lda pr_off+2
-	and #$0F
-	sta sdma_src+2
-	lda pr_off+3		; megabyte: address bits 20-27
-	asl
-	asl
-	asl
-	asl
-	sta sdma_smb
-	lda pr_off+2
-	lsr
-	lsr
-	lsr
-	lsr
-	ora sdma_smb
-	sta sdma_smb
+	sta dfc_cnt+1
+	ldx #3
+:	lda pr_off,x
+	sta dfc_src,x
+	dex
+	bpl :-
 	lda pr_a
-	sta sdma_dst
+	sta dfc_dst
 	lda pr_a+1
-	sta sdma_dst+1
+	sta dfc_dst+1
 	lda pr_a+2
-	and #$0F
-	sta sdma_dst+2
-	lda pr_a+2
-	lsr
-	lsr
-	lsr
-	lsr
-	sta sdma_dmb
+	sta dfc_dst+2
 	lda #0
-	sta $D702		; list in bank 0 (this write clears $D704)
-	sta $D704		; MB 0
-	lda #>sdma
-	sta $D701
-	lda #<sdma
-	sta $D705		; enhanced job; the CPU waits until it is done
-	rts
+	sta dfc_dst+3
+	jmp dfc_copy
 .endproc
 
 .ifdef SND_LOG
@@ -1548,16 +1524,3 @@ out:	lda pb_n
 .endproc
 .endif
 
-.segment "DATA"
-sdma:		.byte $0B		; F018B list
-		.byte $80
-sdma_smb:	.byte 0
-		.byte $81
-sdma_dmb:	.byte 0
-		.byte $00
-		.byte $00		; copy
-sdma_cnt:	.word 0
-sdma_src:	.byte 0, 0, 0
-sdma_dst:	.byte 0, 0, 0
-		.byte 0			; command high byte
-		.word 0			; modulo

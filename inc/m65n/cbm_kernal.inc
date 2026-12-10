@@ -5,7 +5,7 @@
 ; (src/input.s), served by src/m65/input65.s. Any other KERNAL name fails to assemble.
 ; ---------------------------------------------------------------
 
-.global m65k_GETIN, m65k_JOYSTICK_GET
+.global m65k_GETIN, m65n_joy
 
 GETIN           := m65k_GETIN
-JOYSTICK_GET    := m65k_JOYSTICK_GET
+JOYSTICK_GET    := m65n_joy    ; (src/m65n/joy.s: input65.s, or a test schedule)

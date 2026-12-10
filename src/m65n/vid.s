@@ -14,7 +14,8 @@
 ; Bitmaps (type 2): 4 planes x 8000 bytes (plane k = colour bit k, bit 7 = left pixel) -> page 0, one band
 ; (8 rows) at a time: 4 x 320 bytes attic -> STAGE by DMA, converted with 4 lookup tables, band -> page 0.
 ; Flip (update_display): page and palette into the frame interrupt's flip request (sys.s), deadline from
-; the game's pause slices (variable $FF): M65N_PACE_ABS = 1 absolute timeline, else relative (see NOTES).
+; the game's pause slices (variable $FF): absolute timeline (default: the deadlines add up the pause slices,
+; more than PACE_CAP slices late restarts from now), M65N_PACE_REL = 1 relative (from the previous flip).
 
 .setcpu "4510"
 .macpack longbranch
@@ -23,10 +24,12 @@
 .include "engine.inc"
 .include "polygon.inc"
 
-.import dma_run, dma_copy_split, dj_smb, dj_dmb, dj_sstep, dj_dstep, dj_cmd, dj_cnt, dj_src, dj_dst
+.import dma_run, dj_smb, dj_dmb, dj_sstep, dj_dstep, dj_cmd, dj_cnt, dj_src, dj_dst
 .import flip_req, flip_scr, flip_dl, flip_at, pal_req, pal_buf, slices, scr_of_page
 .importzp fp0, fp1, text, text_col
 .import res_off0, res_off1, res_off2
+.import dfc_copy, dfc_src, dfc_dst, dfc_cnt
+.export vm_slices
 .export parse_polygon, vid_fill_page, vid_copy_page, display_text, bitmap_load, update_display, vid_pg
 .exportzp polygon_info, draw_page_base
 
@@ -53,6 +56,7 @@ pl:		.res 2		; bitmap: plane row pointer
 ob:		.res 2		; bitmap: output pointer
 
 .segment "BSS"
+vm_slices:	.res 2		; VM time of the part: pause slices of all blits so far (test input, joy.s)
 last_dl:	.res 2
 sc_a:		.res 3		; scroll copy: source page base
 sc_b:		.res 3
@@ -566,23 +570,25 @@ plane:	ldx bm_res
 	sta fp0+1
 	bcc :+
 	inc fp0+2
-:	jsr src_far
-	lda #0
-	sta dj_cmd
-	sta dj_dmb
-	sta dj_dst+2
-	lda #1
-	sta dj_sstep
-	sta dj_dstep
+:	ldx #3
+:	lda fp0,x
+	sta dfc_src,x
+	dex
+	bpl :-
 	lda #<320
-	sta dj_cnt
+	sta dfc_cnt
 	lda #>320
-	sta dj_cnt+1
+	sta dfc_cnt+1
 	lda k320_lo,y
-	sta dj_dst
+	sta dfc_dst
 	lda k320_hi,y
-	sta dj_dst+1
-	jsr dma_copy_split
+	sta dfc_dst+1
+	lda #0
+	sta dfc_dst+2
+	sta dfc_dst+3
+	phy
+	jsr dfc_copy		; (split at 1 MB boundaries: bitmap $46 straddles $8100000)
+	ply
 	iny
 	cpy #4
 	bne plane
@@ -689,28 +695,6 @@ byte:	ldy bm_i
 	cmp #25
 	jne band
 	rts
-src_far:			; dmajob source := fp0 (attic)
-	lda fp0
-	sta dj_src
-	lda fp0+1
-	sta dj_src+1
-	lda fp0+2
-	and #$0F
-	sta dj_src+2
-	lda fp0+2
-	lsr
-	lsr
-	lsr
-	lsr
-	sta v_cnt
-	lda fp0+3
-	asl
-	asl
-	asl
-	asl
-	ora v_cnt
-	sta dj_smb
-	rts
 k8000_lo:	.byte <0, <8000, <16000, <24000
 k8000_hi:	.byte >0, >8000, >16000, >24000
 k320_lo:	.byte <(BMP_PLANES), <(BMP_PLANES + 320), <(BMP_PLANES + 640), <(BMP_PLANES + 960)
@@ -765,8 +749,8 @@ pal:	lda #0
 :	lda #$FF
 	sta state+engine::next_palette
 nopal:	; deadline
-.if .defined(M65N_PACE_ABS)
-	; absolute: the previous deadline + pause slices; more than PACE_CAP slices late -> from now
+.ifndef M65N_PACE_REL
+	; absolute (default): the previous deadline + pause slices; more than PACE_CAP slices late -> from now
 	clc
 	lda last_dl
 	adc engine_vars+$FF
@@ -790,7 +774,8 @@ late:	lda slices
 	sta flip_dl+1
 :
 .else
-	; relative (as rawgl's op_updateDisplay): pause slices counted from the previous flip
+	; relative (M65N_PACE_REL = 1; the original's behaviour as raw / rawgl implement it): pause slices
+	; counted from the previous flip
 	clc
 	lda flip_at
 	adc engine_vars+$FF
@@ -819,6 +804,16 @@ late:	lda slices
 	lda state+engine::display_page
 	and #3
 	sta ST_DPAGE
+	lda engine_vars+$FF+256	; VM time += pause slices (as awref: only positive values)
+	bmi :+
+	clc
+	lda vm_slices
+	adc engine_vars+$FF
+	sta vm_slices
+	lda vm_slices+1
+	adc engine_vars+$FF+256
+	sta vm_slices+1
+:
 	inc ST_BLITS
 	bne :+
 	inc ST_BLITS+1
