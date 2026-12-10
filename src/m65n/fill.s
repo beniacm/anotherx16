@@ -55,6 +55,8 @@ mlo_a = FILL_ZP + $18   ; MAP state: low half (block 3) A / X, high half (block 
 mlo_x = FILL_ZP + $19
 mhi_y = FILL_ZP + $1A
 mhi_z = FILL_ZP + $1B
+yr    = FILL_ZP + $1C   ; direct vertex access: offset of v[ii].x / v[jj].x in the polygon data
+yl    = FILL_ZP + $1D
 zf    = FILL_ZP + $28   ; bit 7: zoom = 64
 
 ; ---- 45GS02 helpers (cc65 has no 45GS02 CPU)
@@ -155,6 +157,7 @@ dxr:	.res 2
 fastok:	.res 1
 rnew:	.res 1
 mode:	.res 1            ; 0 solid, 1 blend, 2 copy
+direct:	.res 1            ; $80: the walk reads the vertices from the data window (zoom 64, not copy)
 .ifdef FILLTEST
 .export fill_test
 fill_test: .res 1         ; test harness: bit 7 = no pixel writes, bit 6 = parse only (no walk),
@@ -703,6 +706,19 @@ solid:	and #$0F
 	sta cc
 	lda #0
 setm:	sta mode
+	; ---- zoom 64, not copy mode, n <= 125: the walk reads the vertices in the window (no copy)
+	ldx #0
+	bit zf
+	bpl :+
+	cmp #2
+	beq :+
+	lda nv
+	cmp #126
+	bcs :+
+	ldx #$80
+:	stx direct
+	txa
+	bmi parsed
 	; ---- vertices (x, y bytes, zoomed) into vxl/vxh/vyl/vyh
 	ldx #0
 	ldy #4
@@ -824,7 +840,40 @@ copy:	; copy polygons: block 3 follows page 0's bands (megabyte 0) during the wa
 	sta MULTB + 2
 	sta MULTB + 3
 	; c1' = (vx[n-1] + x1) << 15, c2' = (vx[0] + x1) << 15 (arithmetic, 32 bits)
-	ldx nv
+	bit direct
+	bpl ainit
+	lda nv                  ; direct: v[n-1].x at 2n + 2, v[0].x at 4; yr -> v[1], yl -> v[n-2]
+	asl
+	sta yl
+	clc
+	adc #2
+	tay
+	lda (cp),y
+	clc
+	adc x1v
+	sta tt
+	lda #0
+	adc x1v + 1
+	cmp #$80
+	ror
+	sta c1 + 3
+	ror tt
+	lda tt
+	sta c1 + 2
+	lda #0
+	ror
+	sta c1 + 1
+	ldy #4
+	lda (cp),y
+	clc
+	adc x1v
+	sta tt
+	lda #0
+	adc x1v + 1
+	ldy #6
+	sty yr
+	bra c2init
+ainit:	ldx nv
 	dex
 	clc
 	lda vxl,x
@@ -847,7 +896,7 @@ copy:	; copy polygons: block 3 follows page 0's bands (megabyte 0) during the wa
 	sta tt
 	lda vxh
 	adc x1v + 1
-	cmp #$80
+c2init:	cmp #$80
 	ror
 	sta c2 + 3
 	ror tt
@@ -873,6 +922,8 @@ seg:	lda vleft
 	rts                     ; polygon done
 :	sbc #2
 	sta vleft
+	bit direct
+	bmi segd
 	; right edge v[ii-1] -> v[ii]: dy = the row count (hrem), dx
 	ldy ii
 	ldx ii
@@ -892,7 +943,7 @@ seg:	lda vleft
 	lda vxh,y
 	sbc vxh,x
 	sta dxr + 1
-	; left edge v[jj+1] -> v[jj]: dy, dx (-> MULTA, sign-extended)
+	; left edge v[jj+1] -> v[jj]: dy, dx
 	ldy jj
 	ldx jj
 	inx
@@ -907,12 +958,62 @@ seg:	lda vleft
 	sec
 	lda vxl,y
 	sbc vxl,x
-	sta MULTA
 	sta dxl
 	lda vxh,y
 	sbc vxh,x
-	sta MULTA + 1
 	sta dxl + 1
+	bra segc
+segd:	; the same from the data window (bytes: high byte = 0 - borrow)
+	ldy yr
+	lda (cp),y              ; v[ii].x - v[ii-1].x
+	dey
+	dey
+	sec
+	sbc (cp),y
+	sta dxr
+	lda #0
+	sbc #0
+	sta dxr + 1
+	iny
+	iny
+	iny
+	lda (cp),y              ; v[ii].y - v[ii-1].y
+	dey
+	dey
+	sec
+	sbc (cp),y
+	sta hrem
+	lda #0
+	sbc #0
+	sta hrem + 1
+	inc yr
+	inc yr
+	ldy yl
+	lda (cp),y              ; v[jj].x - v[jj+1].x
+	iny
+	iny
+	sec
+	sbc (cp),y
+	sta dxl
+	lda #0
+	sbc #0
+	sta dxl + 1
+	dey
+	lda (cp),y              ; v[jj].y - v[jj+1].y
+	iny
+	iny
+	sec
+	sbc (cp),y
+	sta dyl
+	lda #0
+	sbc #0
+	sta dyl + 1
+	dec yl
+	dec yl
+segc:	lda dxl                 ; left dx -> MULTA (sign-extended)
+	sta MULTA
+	lda dxl + 1
+	sta MULTA + 1
 	tay
 	and #$80
 	beq :+
