@@ -22,7 +22,6 @@
 .setcpu "4510"
 .macpack longbranch
 .include "m65n/layout.inc"
-.include "m65n/fill.inc"
 
 .import main_m65n, m65_audio_tick, snd_exit
 .import __BSS_RUN__, __BSS_SIZE__, __SYSBSS_RUN__, __SYSBSS_SIZE__

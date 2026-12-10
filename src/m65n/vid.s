@@ -2,7 +2,7 @@
 ; Part of the native MEGA65 port of AnotherX16; GPL-3.0-or-later (see LICENSE). Replaces upstream's vera.s
 ; and the video parts of opcodes.s / text.s / resource.s / engine.s (update_display) for TARGET_M65N.
 ;
-; Pages 0-3 (PAGEn_BASE, fill.inc): 32,000 bytes each, NCM cell layout
+; Pages 0-3 (PAGEn_BASE, layout.inc): 32,000 bytes each, NCM cell layout
 ;   byte = page + (y>>3)*1280 + (x>>4)*64 + (y&7)*8 + ((x&15)>>1), low nibble = even x.
 ; Page operations run as MEGA65 DMA jobs: fill (one job), copy (one job), vertical-scroll copy (64 jobs:
 ; rows y & 7 = rs, byte k of the 8-byte row segment, source / destination step 64). Semantics as the
@@ -784,6 +784,23 @@ late:	lda slices
 	adc #0
 	sta flip_dl+1
 .endif
+	; statistics: the work overran when the deadline has passed already (ST_LATE count, ST_MAXLATE slices)
+	sec
+	lda slices
+	sbc flip_dl
+	tax
+	lda slices+1
+	sbc flip_dl+1
+	bmi intime
+	beq :+
+	ldx #$FF
+:	inc ST_LATE
+	bne :+
+	inc ST_LATE+1
+:	cpx ST_MAXLATE
+	bcc intime
+	stx ST_MAXLATE
+intime:
 	lda flip_dl
 	sta last_dl
 	lda flip_dl+1

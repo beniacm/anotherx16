@@ -7,6 +7,17 @@ LAYOUT_INC = 1
 .define ATTIC_MB(adr)   <((adr) >> 20)
 .define ATTIC_BANK(adr) (<((adr) >> 16) & $0F)
 
+; pages and polygon data (the polygon module imports POLY1_BASE, POLY2_BASE, PAGE0_BASE: exported by vid.s)
+POLY1_BASE = $0010000		; chip RAM, poly1 of the current part (<= 65,230 bytes; its bytes from $F800 on
+				; are physically colour RAM $FF80000-$FF807FF: chip $1F800-$1FFFF is colour RAM)
+POLY2_BASE = $FF80C00		; colour RAM, poly2 (resource $11, 25,108 bytes; attributes at $FF80800)
+PAGE0_BASE = $0040000		; pages: NCM cell layout, byte = page + (y>>3)*1280 + (x>>4)*64 + (y&7)*8 +
+PAGE1_BASE = $0047D00		;   ((x&15)>>1), low nibble = even x
+PAGE2_BASE = $004FA00
+PAGE3_BASE = $0057700
+PAGE_BYTES = 32000
+BAND_BYTES = 1280
+
 IMAGE      = $8000000		; resource image (the loader's LDR_BLOB_ATTIC): "AW65", directory at +8
 IMG_DIR    = IMAGE + 8		;   146 x (offset 4, length 4)
 IMG_MEMLIST = IMAGE + 8 + 146 * 8	; MEMLIST.BIN as read: 146 x 20 bytes (+1 = type)
@@ -24,7 +35,7 @@ STAGE_BASE = $8000		; bank 0 $8000-$9FFF: palette copy, bitmap staging (never wh
 PAL_COPY   = $8000		;   palette resource of the part (2048 bytes)
 BMP_PLANES = $8800		;   bitmap: 4 x 320 bytes (one band of each plane)
 BMP_BAND   = $8E00		;   bitmap: one converted band (1280 bytes)
-CACHE_BASE = $C000		; bytecode cache: 16 lines of 256 bytes
+CACHE_BASE = $E000		; bytecode cache: 16 lines of 256 bytes
 CACHE_LINES = 16
 
 ; fixed status block for the test rig (chip RAM $0200)
@@ -37,6 +48,8 @@ ST_FRAMES  = $020A		; 2 bytes: frame interrupts
 ST_MISS    = $020C		; 2 bytes: bytecode cache line loads
 ST_MAGIC   = $020E		; "N1" once the engine runs
 ST_DPAGE   = $0210		; page shown by the last flip (0..3)
-ST_STOP    = $0211		; $5A when a test build (M65N_STOPAT) stopped after its blit
+ST_STOP    = $0211		; $5A when a test build (M65N_STOPAT) stopped after its blit (+1: snapshots)
+ST_LATE    = $0213		; 2 bytes: blits whose deadline had passed when the frame was ready (overruns)
+ST_MAXLATE = $0215		; largest overrun in slices (255 = 255 or more)
 
 .endif
