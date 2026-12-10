@@ -43,6 +43,9 @@ ifeq ($(TARGET),m65)
   # or M65AUDIO=upstream (src/sample.s, effects only, as the X16 build)
   M65AUDIO   ?= new
   M65PCMRATE ?= 41
+  # the extension's turbo access mode where the core has it (VERSION >= 3, checked at run time);
+  # M65TURBO=0 leaves it off
+  M65TURBO   ?= 1
   ifeq ($(M65AUDIO),upstream)
     AUDIOSRC := sample.s
     AUDIOFLAGS :=
@@ -53,6 +56,9 @@ ifeq ($(TARGET),m65)
   SRC     := main.s bank.s engine.s input.s irq.s opcodes.s polygon.s resource.s \
              $(AUDIOSRC) tasks.s text.s vera.s \
              m65/boot.s m65/shim.s m65/files.s m65/input65.s m65/irq65.s m65/pace.s
+  ifeq ($(M65TURBO),1)
+    AUDIOFLAGS += -D M65_VERA_TURBO=1
+  endif
   ASFLAGS := --cpu 65c02 -t cx16 -I $(GENINC) -I $(INC)/m65 -I $(INC) -I $(SRCDIR) -g -D TARGET_M65=1 $(AUDIOFLAGS) $(M65FLAGS)
   LDFLAGS := -C m65.cfg -m $(BIN)/another-m65.map -Ln $(BIN)/another-m65.sym
   LIBS    :=
