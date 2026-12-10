@@ -4,7 +4,9 @@
 #
 #   make TARGET=m65n [M65FLAGS="-D ..."] [M65NFILL=fill]   bin/m65n/ANOTHER.PRG (the game, native)
 #       options (M65FLAGS): -D M65N_PATCH=1 (loader applies upstream's optional patch of resource $15),
-#       -D M65N_START_PART=n (test builds: start part n), -D M65N_PACE_REL=1 (relative pacing, the original's)
+#       -D M65N_START_PART=n (test builds: start part n), -D M65N_PACE_REL=1 (relative pacing, the original's),
+#       -D M65N_TIMELOG=1 (measurement builds: per-blit time log in attic RAM $8400000, layout.inc)
+#       GENFLAGS="--detune F" / "--tempo F": deliberately wrong sound tables (failing controls only)
 #       M65NFILL: polygon module src/m65n/$(M65NFILL).s (default fill; fillstub draws nothing)
 #   make TARGET=m65n m65ncheck       static check: stock I/O and memory only (iocheck.py)
 #   make TARGET=m65n ldrtest         bin/m65n/LDRTEST.PRG (patch off) and LDRTESTP.PRG (patch on)
@@ -67,7 +69,7 @@ $(M65NINC)/cx16.inc: scripts/m65/gen_cx16_inc.py
 
 $(M65NINC)/m65n/sndconst.inc: scripts/m65/gen_dma_inc.py
 	@mkdir -p $(dir $@)
-	$(PYTHON) scripts/m65/gen_dma_inc.py $@
+	$(PYTHON) scripts/m65/gen_dma_inc.py $@ $(GENFLAGS)
 
 $(M65NINC)/m65n/font_orig.inc: scripts/m65n/gen_font.py $(SRCDIR)/text.s
 	@mkdir -p $(dir $@)

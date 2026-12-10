@@ -29,6 +29,9 @@
 .importzp fp0, fp1, text, text_col
 .import res_off0, res_off1, res_off2
 .import dfc_copy, dfc_src, dfc_dst, dfc_cnt
+.ifdef M65N_STOPAT
+.import m65k_GETIN
+.endif
 .export vm_slices
 .export parse_polygon, vid_fill_page, vid_copy_page, display_text, bitmap_load, update_display, vid_pg
 .exportzp polygon_info, draw_page_base
@@ -810,6 +813,14 @@ late:	lda slices
 	bcc intime
 	stx ST_MAXLATE
 intime:
+.ifdef M65N_TIMELOG
+	sei			; slice count when the frame was ready (both bytes of one interrupt)
+	lda slices
+	sta tl_buf+6
+	lda slices+1
+	sta tl_buf+7
+	cli
+.endif
 	lda flip_dl
 	sta last_dl
 	lda flip_dl+1
@@ -830,6 +841,9 @@ intime:
 	lda state+engine::display_page
 	and #3
 	sta ST_DPAGE
+.ifdef M65N_TIMELOG
+	jsr tl_write
+.endif
 	lda engine_vars+$FF+256	; VM time += pause slices (as awref: only positive values)
 	bmi :+
 	clc
@@ -903,7 +917,8 @@ intime:
 	bne :+
 	lda #$5A
 	sta ST_STOP
-@stop:	bra @stop
+@stop:	jsr m65k_GETIN		; (RUN/STOP still leaves the stopped test build: m65_exit)
+	bra @stop
 :
 .endif
 	rts
@@ -952,6 +967,84 @@ snap_tp: .word snap_tab
 	sta ST_STOP+1
 	rts
 .endproc
+.endif
+.ifdef M65N_TIMELOG
+; time log entry of this blit (n = ST_BLITS before the increment; layout.inc) -> attic TIMELOG_BASE + 16 n
+.import tl_ffrm, tl_facc
+.proc tl_write
+	lda ST_BLITS+2
+	ora ST_BLITS+3
+	jne done
+	lda ST_BLITS+1
+	cmp #>TIMELOG_MAX
+	jcs done
+	sta tl_buf+1
+	lda ST_BLITS
+	sta tl_buf
+	lda ST_PART
+	sta tl_buf+2
+	lda engine_vars+$FF
+	sta tl_buf+3
+	lda engine_vars+$F4
+	sta tl_buf+4
+	lda v_cnt
+	ora #$A0
+	sta tl_buf+5
+	lda flip_dl
+	sta tl_buf+8
+	lda flip_dl+1
+	sta tl_buf+9
+	lda flip_at
+	sta tl_buf+10
+	lda flip_at+1
+	sta tl_buf+11
+	lda tl_ffrm
+	sta tl_buf+12
+	lda tl_ffrm+1
+	sta tl_buf+13
+	lda tl_facc
+	sta tl_buf+14
+	lda tl_facc+1
+	sta tl_buf+15
+	lda #<tl_buf
+	sta dfc_src
+	lda #>tl_buf
+	sta dfc_src+1
+	lda #0
+	sta dfc_src+2
+	sta dfc_src+3
+	sta dfc_cnt+1
+	lda #16
+	sta dfc_cnt
+	lda ST_BLITS		; destination = TIMELOG_BASE + 16 n (n < 8192: 17 bits)
+	asl
+	asl
+	asl
+	asl
+	sta dfc_dst
+	lda ST_BLITS+1
+	sta v_t
+	lda ST_BLITS
+	lsr v_t
+	ror
+	lsr v_t
+	ror
+	lsr v_t
+	ror
+	lsr v_t
+	ror
+	sta dfc_dst+1		; (n >> 4) & $FF
+	lda v_t			; n >> 12
+	ora #<(TIMELOG_BASE >> 16)
+	sta dfc_dst+2
+	lda #<(TIMELOG_BASE >> 24)
+	sta dfc_dst+3
+	jsr dfc_copy
+done:	rts
+.endproc
+.segment "BSS"
+tl_buf:	.res 16
+.segment "CODE"
 .endif
 .ifndef PACE_CAP
 PACE_CAP = 10			; absolute timeline: at most 200 ms are caught up

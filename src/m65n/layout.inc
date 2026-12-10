@@ -53,4 +53,12 @@ ST_STOP    = $0211		; $5A when a test build (M65N_STOPAT) stopped after its blit
 ST_LATE    = $0213		; 2 bytes: blits whose deadline had passed when the frame was ready (overruns)
 ST_MAXLATE = $0215		; largest overrun in slices (255 = 255 or more)
 
+; time log of the measurement build (-D M65N_TIMELOG=1; free in normal builds): attic, 16 bytes per blit
+; n < 8192 at TIMELOG_BASE + 16 n, cleared at the start: +0 n (2), +2 part, +3 pause slices asked (var $FF),
+; +4 music mark (var $F4), +5 $A0 | 1 if the flip set a palette, +6 slices when the frame was ready (2),
+; +8 deadline (2), +10 slices at the flip (2), +12 frame interrupts at the flip (2), +14 27 MHz ticks / 256
+; past the flip's slice (2). Reader: native/board/tlog.py.
+TIMELOG_BASE = $8400000
+TIMELOG_MAX  = 8192
+
 .endif

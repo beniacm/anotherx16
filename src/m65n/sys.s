@@ -32,7 +32,9 @@
 .export flip_req, flip_scr, flip_dl, flip_at, pal_req, pal_buf, slices
 .exportzp fp0, fp1
 
-SLICE_TICKS = 540000
+.ifndef SLICE_TICKS
+SLICE_TICKS = 540000		; (test builds may override it: the time log's failing control)
+.endif
 TPF_PAL  = 863 * 624
 TPF_NTSC = 858 * 526
 RASTER   = 251
@@ -57,6 +59,11 @@ pal_buf:	.res 48		; red 16, green 16, blue 16 (MEGA65 palette register values)
 saved:		.res 24		; VIC registers as found (list `vregs`)
 saved_pal:	.res 48
 saved_d030:	.res 1
+.ifdef M65N_TIMELOG
+tl_ffrm:	.res 2		; time log: ST_FRAMES at the last flip
+tl_facc:	.res 2		; time log: acc bits 8-23 at the last flip (27 MHz ticks / 256 past flip_at)
+.export tl_ffrm, tl_facc
+.endif
 
 .segment "SYSDATA"
 ; generic F018B job (one per call, rewritten by the caller): options src MB, dst MB, src / dst step, end
@@ -239,6 +246,31 @@ dj_dst:	.byte 0, 0, 0
 	sta $D019
 	lda #$01
 	sta $D01A
+.ifdef M65N_TIMELOG
+	; time log (measurement builds): attic TIMELOG_BASE, 128 KB := 0 (2 fill jobs of 64 KB, count 0)
+	ldx #0
+:	lda #0
+	sta dj_dst
+	sta dj_dst+1
+	sta dj_cnt
+	sta dj_cnt+1
+	sta dj_smb
+	sta dj_src
+	txa
+	ora #ATTIC_BANK(TIMELOG_BASE)
+	sta dj_dst+2
+	lda #ATTIC_MB(TIMELOG_BASE)
+	sta dj_dmb
+	lda #1
+	sta dj_sstep
+	sta dj_dstep
+	lda #3
+	sta dj_cmd
+	jsr dma_run
+	inx
+	cpx #2
+	bne :-
+.endif
 	lda #'N'
 	sta ST_MAGIC
 	lda #'1'
@@ -551,6 +583,16 @@ flip:	lda flip_req
 	sta flip_at
 	lda slices+1
 	sta flip_at+1
+.ifdef M65N_TIMELOG
+	lda ST_FRAMES
+	sta tl_ffrm
+	lda ST_FRAMES+1
+	sta tl_ffrm+1
+	lda acc+1
+	sta tl_facc
+	lda acc+2
+	sta tl_facc+1
+.endif
 	lda #0
 	sta flip_req
 done:	plz
