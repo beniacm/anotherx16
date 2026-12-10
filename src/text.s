@@ -24,6 +24,7 @@
     text_col: .res 1
 
 .segment "RODATA"
+.ifndef TARGET_M65N ; (native MEGA65 build: the original font of the commented block below, src/m65n/vid.s)
     game_font:                                                                ;     Index Scrcde
         ; .byte $00,$00,$00,$00,$00,$00,$00,$00,$10,$10,$10,$10,$10,$00,$10,$00 ;   ! 00 01 20 21
         ; .byte $28,$28,$00,$00,$00,$00,$00,$00,$00,$24,$7E,$24,$24,$7E,$24,$00 ; " # 02 03 22 23
@@ -121,6 +122,7 @@
     .byte $00,$00,$7C,$08,$10,$20,$7C,$00,$60,$90,$20,$40,$F0,$00,$00,$00
     .byte $FC,$FC,$FC,$FC,$FC,$FC,$FC,$00,$38,$44,$BA,$A2,$BA,$44,$38,$00
     .byte $38,$44,$82,$82,$44,$28,$EE,$00,$54,$A8,$54,$A8,$54,$A8,$54,$A8
+.endif
 
     ; This will remap characters back to ASCII
     .repeat 256, i
@@ -274,6 +276,7 @@
     text_length: .res 1
 
 .segment "CODE"
+.ifndef TARGET_M65N ; (native MEGA65 build: display_text in src/m65n/vid.s)
 
 ; A: char to display
 .proc display_char
@@ -549,3 +552,4 @@
         adc #'0'
     rts
 .endproc
+.endif

@@ -1,0 +1,639 @@
+; sys.s -- native (stock MEGA65) build: machine set-up, frame interrupt (slice clock, flip, palette, sound
+; tick), DMA job, exit. Part of the native MEGA65 port of AnotherX16; GPL-3.0-or-later (see LICENSE).
+;
+; Frame interrupt: VIC raster interrupt at VIC-II raster 251 (bottom border, after the 200 picture rows).
+; Slice clock: the original engine counts its "pause slices" in 20 ms. A 24-bit accumulator adds the frame's
+; length in 27 MHz pixel-clock ticks per interrupt and takes out SLICE_TICKS = 540,000 (20 ms) per slice;
+; each slice runs the sound module's m65_audio_tick once (0..2 per frame). Frame lengths of the stock core
+; (release 0.96 .. 0.97.2, src/vhdl/frame_generator.vhdl, progressive: $D031 bit 0 = 0):
+;   PAL  863 ticks x 624 lines = 538,512 (49.97 frames/s)  -- 50 Hz VIC-II timing
+;   NTSC 858 ticks x 526 lines = 451,308 (59.83 frames/s)
+; The 27 MHz pixel clock and the 40.5 MHz CPU clock come from the same MMCM (native/sound/NOTES.md).
+; Flip: the main program asks for a flip (screen RAM pointer $D061, optional palette) with a deadline in
+; slices (flip_dl); the interrupt performs it in the first frame whose slice count has reached the deadline,
+; inside the bottom border, so no picture shows two pages. flip_at = slice count at the flip.
+; Rules: the handler saves Z and runs with Z = 0 (the polygon module may hold Z <> 0); it never maps, never
+; starts a DMA and touches nothing in $6000-$9FFF (bands may be mapped while it runs).
+; Exit (RUN/STOP, input65.s -> m65_exit): sound off, palette entries as found, ROM banks 2-3 back from
+; attic RAM, ROM write protection on (trap $D641, A = $00), then the hypervisor's reset (trap $D640,
+; A = $7E). (Entering the ROM's reset vector directly does not work: its start-up depends on the state the
+; hypervisor leaves after a reset.)
+
+.setcpu "4510"
+.macpack longbranch
+.include "m65n/layout.inc"
+.include "m65n/fill.inc"
+
+.import main_m65n, m65_audio_tick, snd_exit
+.import __BSS_RUN__, __BSS_SIZE__, __SYSBSS_RUN__, __SYSBSS_SIZE__
+.import __FILLBSS_RUN__, __FILLBSS_SIZE__, __M65BSS_RUN__, __M65BSS_SIZE__
+.export m65_irqvec
+.export m65n_start, m65_exit, m65_exit_error, m65_wait_int, m65_irqcount
+.export dma_run, dmajob, dma_set_attic_src
+.export flip_req, flip_scr, flip_dl, flip_at, pal_req, pal_buf, slices
+.exportzp fp0, fp1
+
+SLICE_TICKS = 540000
+TPF_PAL  = 863 * 624
+TPF_NTSC = 858 * 526
+RASTER   = 251
+
+.segment "ZPE" : zeropage
+fp0:	.res 4			; 32-bit pointers of the native code (main program only)
+fp1:	.res 4
+
+slices = ST_SLICES
+
+.segment "SYSBSS"
+m65_irqvec:	.res 2		; (named by the generated cx16.inc as IRQVec; unused in the native build)
+m65_irqcount:	.res 1
+acc:		.res 3		; 27 MHz ticks not yet counted as slices
+tpf:		.res 3		; ticks per frame
+flip_req:	.res 1		; 1: a flip is asked for
+flip_scr:	.res 1		; $D061 value of the flip
+flip_dl:	.res 2		; deadline (slice count)
+flip_at:	.res 2		; slice count at the last flip
+pal_req:	.res 1		; 1: write pal_buf with the flip
+pal_buf:	.res 48		; red 16, green 16, blue 16 (MEGA65 palette register values)
+saved:		.res 24		; VIC registers as found (list `vregs`)
+saved_pal:	.res 48
+saved_d030:	.res 1
+
+.segment "SYSDATA"
+; generic F018B job (one per call, rewritten by the caller): options src MB, dst MB, src / dst step, end
+dmajob:
+	.byte $0B
+	.byte $80
+dj_smb:	.byte 0
+	.byte $81
+dj_dmb:	.byte 0
+	.byte $83
+dj_sstep: .byte 1
+	.byte $85
+dj_dstep: .byte 1
+	.byte $00
+dj_cmd:	.byte 0			; 0 copy, 3 fill
+dj_cnt:	.word 0
+dj_src:	.byte 0, 0, 0		; (fill: low byte = value)
+dj_dst:	.byte 0, 0, 0
+	.byte 0			; command msb
+	.word 0			; modulo
+.export dj_smb, dj_dmb, dj_sstep, dj_dstep, dj_cmd, dj_cnt, dj_src, dj_dst
+
+.segment "VECTORS"
+	.word nmi		; $FFFA
+	.word m65_exit		; $FFFC (no reset reaches RAM vectors)
+	.word irq		; $FFFE
+
+.segment "SYSCODE"
+
+; run dmajob (bank 0); keeps X, Y, Z
+.proc dma_run
+	lda #0
+	sta $D702		; (clears $D704)
+	sta $D704
+	lda #>dmajob
+	sta $D701
+	lda #<dmajob
+	sta $D705		; enhanced trigger, the CPU waits until done
+	rts
+.endproc
+
+; dmajob source := fp0 (32-bit, attic or chip); keeps X, Y
+.proc dma_set_attic_src
+	lda fp0
+	sta dj_src
+	lda fp0+1
+	sta dj_src+1
+	lda fp0+2
+	and #$0F
+	sta dj_src+2
+	lda fp0+3
+	asl
+	asl
+	asl
+	asl
+	sta dj_smb
+	lda fp0+2
+	lsr
+	lsr
+	lsr
+	lsr
+	ora dj_smb
+	sta dj_smb
+	rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------
+.proc m65n_start
+	ldx #$FF
+	txs
+	see
+	lda #0
+	tab
+	taz			; Z = 0 rule from here on
+	sta $D030		; (boot.s did it already)
+	; interrupt sources: all off
+	lda #$7F
+	sta $DC0D
+	sta $DD0D
+	lda #0
+	sta $DC0E
+	sta $DC0F
+	sta $DD0E
+	sta $DD0F
+	sta $D01A
+	lda #$FF
+	sta $D019
+	lda $DC0D
+	lda $DD0D
+	; 40.5 MHz
+	lda #$40
+	tsb $D031		; FAST
+	tsb $D054		; VFAST
+	; zero page $02-$FF := 0 (the game's variables rely on it, as on the X16)
+	ldx #2
+:	stz $00,x		; m65-ok (stores Z = 0)
+	inx
+	bne :-
+	; BSS areas := 0
+	lda #<__BSS_RUN__		; BSS and M65BSS (input65.s), adjacent in image A
+	ldx #>__BSS_RUN__
+	ldy #<(__M65BSS_RUN__ + __M65BSS_SIZE__ - __BSS_RUN__)
+	ldz #>(__M65BSS_RUN__ + __M65BSS_SIZE__ - __BSS_RUN__)
+	jsr fill0
+	lda #<__SYSBSS_RUN__
+	ldx #>__SYSBSS_RUN__
+	ldy #<__SYSBSS_SIZE__
+	ldz #>__SYSBSS_SIZE__
+	jsr fill0
+	lda #<__FILLBSS_RUN__
+	ldx #>__FILLBSS_RUN__
+	ldy #<__FILLBSS_SIZE__
+	ldz #>__FILLBSS_SIZE__
+	jsr fill0
+	lda #<ST_BLITS
+	ldx #>ST_BLITS
+	ldy #16
+	ldz #0
+	jsr fill0
+	; the ROM banks 2-3 -> attic (the sample pool overwrites them; the exit puts them back)
+	ldx #0
+:	jsr rom_job
+	lda #<POOL_BASE		; chip -> attic
+	sta dj_src
+	txa
+	sta dj_src+1		; (x = 0, $80, 0, $80 ... high byte of 32 KB steps)
+	jsr rom_bank
+	sta dj_src+2
+	lda #0
+	sta dj_smb
+	lda #ATTIC_MB(ROM_ATTIC)
+	sta dj_dmb
+	lda #0
+	sta dj_dst
+	stx dj_dst+1
+	jsr rom_bank
+	ora #ATTIC_BANK(ROM_ATTIC)
+	sta dj_dst+2
+	jsr dma_run
+	jsr rom_next
+	bne :-
+	; VIC registers and palette entries $10-$1F as found (for the exit)
+	ldx #VREGS - 1
+:	ldy vregs,x
+	lda $D000,y
+	sta saved,x
+	dex
+	bpl :-
+	ldx #15
+:	lda $D110,x
+	sta saved_pal,x
+	lda $D210,x
+	sta saved_pal+16,x
+	lda $D310,x
+	sta saved_pal+32,x
+	dex
+	bpl :-
+	jsr vic_setup
+	; slice clock
+	lda #<TPF_PAL
+	ldx #>TPF_PAL
+	ldy #^TPF_PAL
+	bit $D06F		; bit 7: NTSC raster
+	bpl :+
+	lda #<TPF_NTSC
+	ldx #>TPF_NTSC
+	ldy #^TPF_NTSC
+:	sta tpf
+	stx tpf+1
+	sty tpf+2
+	; raster interrupt
+	lda #RASTER
+	sta $D012
+	lda $D011
+	and #$7F
+	sta $D011
+	lda #$FF
+	sta $D019
+	lda #$01
+	sta $D01A
+	lda #'N'
+	sta ST_MAGIC
+	lda #'1'
+	sta ST_MAGIC+1
+	cli
+	jmp main_m65n
+
+; dmajob for the ROM copies: 4 jobs of 32 KB; X = $00 / $80 (address bits 8-15), rom_n = job
+rom_job:
+	lda #0
+	sta dj_cmd
+	sta dj_cnt
+	lda #$80
+	sta dj_cnt+1		; 32768 bytes
+	lda #1
+	sta dj_sstep
+	sta dj_dstep
+	rts
+rom_bank:			; A = bank of job rom_n: 2, 2, 3, 3
+	lda rom_n
+	lsr
+	clc
+	adc #2
+	rts
+rom_next:			; X ^= $80, rom_n += 1; Z flag set after the 4th job
+	txa
+	eor #$80
+	tax
+	inc rom_n
+	lda rom_n
+	cmp #4
+	rts
+rom_n:	.byte 0
+.endproc
+
+; DMA fill of bank 1 ($10000-$1FFFF) with 0
+.proc fill0_b1
+	lda #0
+	sta dj_dst
+	sta dj_dst+1
+	sta dj_cnt
+	sta dj_cnt+1		; count 0 = 64 KB
+	sta dj_dmb
+	sta dj_smb
+	sta dj_src
+	lda #1
+	sta dj_dst+2
+	sta dj_sstep
+	sta dj_dstep
+	lda #3
+	sta dj_cmd
+	jmp dma_run
+.endproc
+
+; DMA fill with 0: A/X = bank-0 address, Y/Z = count (Z = 0 on return)
+.proc fill0
+	sta dj_dst
+	stx dj_dst+1
+	sty dj_cnt
+	stz dj_cnt+1
+	ldz #0
+	lda dj_cnt
+	ora dj_cnt+1
+	beq done
+	lda #0
+	sta dj_dst+2
+	sta dj_dmb
+	sta dj_smb
+	sta dj_src		; fill value
+	lda #3
+	sta dj_cmd
+	lda #1
+	sta dj_sstep
+	sta dj_dstep
+	jsr dma_run
+done:	rts
+.endproc
+
+; VIC registers saved / restored (offsets from $D000)
+vregs:	.byte $11, $16, $18, $20, $21, $31, $54, $58, $59, $5E, $60, $61, $62, $63, $64, $65, $70, $5D
+VREGS = * - vregs
+
+; ---------------------------------------------------------------------------------------------------------
+; VIC-IV: 16-colour (NCM) 20 x 25 cells of 16 x 8 pixels, 16-bit character numbers (native/video/NOTES.md;
+; proven by exp/e3.s), four screen RAMs (one per page, char = page / 64 + row * 20 + column), colour RAM
+; cell attributes $08 (NCM) / $1F, $D021 = $10: nibble n shows palette entry $10 + n.
+.proc vic_setup
+	lda $D05D
+	ora #$80		; HOTREG on while the VIC-II registers are written
+	sta $D05D
+	lda $D031
+	and #$76		; H640, V400, interlace off (FAST kept)
+	sta $D031
+	lda #$1B
+	sta $D011
+	lda #$C8
+	sta $D016
+	lda $D05D
+	and #$7F		; HOTREG off: keep what follows
+	sta $D05D
+	lda $D054
+	ora #%00000101		; CHR16 + FCLRHI (NCM from colour RAM bit 3); VFAST kept
+	sta $D054
+	lda #40
+	sta $D058		; LINESTEP: 20 characters x 2 bytes
+	lda #0
+	sta $D059
+	lda #20
+	sta $D05E		; CHRCOUNT
+	lda #0
+	sta $D063
+	sta $D064		; colour RAM offset 0
+	sta $D065
+	sta $D070		; palettes: all bank 0
+	lda #$10
+	sta $D020		; border = game colour 0
+	sta $D021
+	; palette $10-$1F: black until the game sets its own
+	ldx #15
+	lda #0
+:	sta $D110,x
+	sta $D210,x
+	sta $D310,x
+	dex
+	bpl :-
+	; colour RAM attributes: even bytes $08, odd bytes $1F (two fills with destination step 2)
+	lda #3
+	sta dj_cmd
+	lda #<500
+	sta dj_cnt
+	lda #>500
+	sta dj_cnt+1
+	lda #$08
+	sta dj_src
+	lda #1
+	sta dj_sstep
+	lda #2
+	sta dj_dstep
+	lda #ATTIC_MB(CRAM_ATTR)
+	sta dj_dmb
+	lda #0
+	sta dj_dst
+	sta dj_dst+1
+	lda #ATTIC_BANK(CRAM_ATTR)
+	sta dj_dst+2
+	jsr dma_run
+	lda #$1F
+	sta dj_src
+	inc dj_dst
+	jsr dma_run
+	lda #1
+	sta dj_dstep
+	lda #0
+	sta dj_dmb
+	; screen RAMs: 4 x 500 character numbers
+	ldx #3
+:	jsr screen
+	dex
+	bpl :-
+	; pages := 0 (4 x 32,000 bytes)
+	lda #3
+	sta dj_cmd
+	lda #0
+	sta dj_src
+	sta dj_dst
+	sta dj_dst+1
+	lda #<64000
+	sta dj_cnt
+	lda #>64000
+	sta dj_cnt+1
+	lda #^PAGE0_BASE
+	sta dj_dst+2
+	jsr dma_run
+	lda #<(PAGE0_BASE + 64000)	; pages 2 and 3
+	sta dj_dst
+	lda #>(PAGE0_BASE + 64000)
+	sta dj_dst+1
+	lda #^(PAGE0_BASE + 64000)
+	sta dj_dst+2
+	jsr dma_run
+	; picture: page 2 (the engine's display page after init_engine)
+	lda #<SCR2
+	sta $D060
+	lda #>SCR2
+	sta $D061
+	lda #0
+	sta $D062
+	rts
+
+; screen RAM of page X: SCR1 + $400 x (0: page 1, 1: page 2, 2: page 0, 3: page 3) -- see scr_of_page
+screen:
+	phx
+	lda scr_hi,x
+	sta fp0+1
+	lda #0
+	sta fp0
+	lda ch_lo,x
+	sta cb
+	lda ch_hi,x
+	sta cb+1
+	ldy #0
+	ldx #250		; 500 words = 2 x 250
+@w:	lda cb
+	sta (fp0),y
+	iny
+	lda cb+1
+	sta (fp0),y
+	iny
+	bne :+
+	inc fp0+1
+:	inc cb
+	bne :+
+	inc cb+1
+:	dex
+	bne @w
+	lda pass
+	eor #1
+	sta pass
+	bne @w2
+	plx
+	rts
+@w2:	ldx #250
+	bra @w
+cb:	.word 0
+pass:	.byte 0
+scr_hi:	.byte >SCR1, >SCR2, >SCR1 + 8, >SCR1 + 12
+ch_lo:	.byte <(PAGE1_BASE >> 6), <(PAGE2_BASE >> 6), <(PAGE0_BASE >> 6), <(PAGE3_BASE >> 6)
+ch_hi:	.byte >(PAGE1_BASE >> 6), >(PAGE2_BASE >> 6), >(PAGE0_BASE >> 6), >(PAGE3_BASE >> 6)
+.endproc
+.export scr_of_page
+scr_of_page:			; $D061 value showing page 0..3
+	.byte >SCR1 + 8, >SCR1, >SCR2, >SCR1 + 12
+
+; ---------------------------------------------------------------------------------------------------------
+.proc irq
+	pha
+	phx
+	phy
+	phz
+	ldz #0			; Z = 0 for the whole handler
+	tsx
+	lda $0105,x		; P as pushed
+	and #$10
+	jne brk_trap
+	lda $D019
+	sta $D019		; acknowledge
+	and #$01
+	jeq done
+	inc m65_irqcount
+	inc ST_FRAMES
+	bne :+
+	inc ST_FRAMES+1
+:	; slice clock
+	clc
+	lda acc
+	adc tpf
+	sta acc
+	lda acc+1
+	adc tpf+1
+	sta acc+1
+	lda acc+2
+	adc tpf+2
+	sta acc+2
+slice:	sec
+	lda acc
+	sbc #<SLICE_TICKS
+	tax
+	lda acc+1
+	sbc #>SLICE_TICKS
+	tay
+	lda acc+2
+	sbc #^SLICE_TICKS
+	bcc flip
+	sta acc+2
+	sty acc+1
+	stx acc
+	inc slices
+	bne :+
+	inc slices+1
+:	jsr m65_audio_tick
+	bra slice
+flip:	lda flip_req
+	beq done
+	sec
+	lda slices
+	sbc flip_dl
+	lda slices+1
+	sbc flip_dl+1
+	bmi done		; deadline not reached
+	lda flip_scr
+	sta $D061
+	lda pal_req
+	beq :+
+	ldx #15
+@p:	lda pal_buf,x
+	sta $D110,x
+	lda pal_buf+16,x
+	sta $D210,x
+	lda pal_buf+32,x
+	sta $D310,x
+	dex
+	bpl @p
+	lda #0
+	sta pal_req
+:	lda slices
+	sta flip_at
+	lda slices+1
+	sta flip_at+1
+	lda #0
+	sta flip_req
+done:	plz
+	ply
+	plx
+	pla
+	rti
+.endproc
+
+; BRK (the engine's "cannot happen" stop, e.g. opcode SHL by more than 15): record and stop here
+.proc brk_trap
+	lda $0106,x		; PC after BRK + 1
+	sec
+	sbc #2
+	sta ST_BRKPC
+	lda $0107,x
+	sbc #0
+	sta ST_BRKPC+1
+	lda #$B0
+	sta ST_BRK
+	sei
+:	inc $D020
+	bra :-
+.endproc
+
+nmi:	rti			; RESTORE: ignored
+
+; WAI of the X16 code: wait until the next frame interrupt has been served (keeps A, X, Y)
+.proc m65_wait_int
+	pha
+	lda m65_irqcount
+:	cmp m65_irqcount
+	beq :-
+	pla
+	rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------
+m65_exit_error:			; (resource errors of upstream code: not used by the native resource code)
+.proc m65_exit
+	sei
+	ldz #0
+	jsr snd_exit
+	sei
+	lda #0
+	sta $D01A
+	lda #$FF
+	sta $D019
+	; palette entries and VIC registers as found ($D05D last: HOTREG)
+	ldx #15
+:	lda saved_pal,x
+	sta $D110,x
+	lda saved_pal+16,x
+	sta $D210,x
+	lda saved_pal+32,x
+	sta $D310,x
+	dex
+	bpl :-
+	; ROM banks 2-3 back from attic
+	ldx #0
+	lda #0
+	sta m65n_start::rom_n
+:	jsr m65n_start::rom_job
+	lda #0
+	sta dj_dmb
+	sta dj_dst
+	stx dj_dst+1
+	jsr m65n_start::rom_bank
+	sta dj_dst+2
+	lda #ATTIC_MB(ROM_ATTIC)
+	sta dj_smb
+	lda #0
+	sta dj_src
+	stx dj_src+1
+	jsr m65n_start::rom_bank
+	ora #ATTIC_BANK(ROM_ATTIC)
+	sta dj_src+2
+	jsr dma_run
+	jsr m65n_start::rom_next
+	bne :-
+	; ROM write protection on again
+	lda #$00
+	sta $D641
+	clv
+	; the hypervisor's reset (DOS trap $D640, A = $7E: reset_entry, HYPPO 0.95 .. 0.97.2): the machine
+	; starts as after pressing the reset button
+	lda #$7E
+	sta $D640
+	clv
+:	bra :-			; (not reached)
+.endproc

@@ -525,6 +525,10 @@
 ; ---------------------------------------------------------------
 .proc opcode_0E_FILLP
     jsr read_script_word ; first byte A is page number, second byte X is color
+.ifdef TARGET_M65N
+    .import vid_fill_page
+    jmp vid_fill_page ; native MEGA65 build: DMA fill (src/m65n/vid.s)
+.else
 
     get_page
     tay
@@ -538,6 +542,7 @@
 
     txa
     jmp clear_page
+.endif
 .endproc
 
 ; ---------------------------------------------------------------
@@ -548,6 +553,10 @@
     dst = work+1
     
     jsr read_script_word
+.ifdef TARGET_M65N
+    .import vid_copy_page
+    jmp vid_copy_page ; native MEGA65 build: DMA copy / scroll copy (src/m65n/vid.s), A = src, X = dst
+.else
     sta src         
     txa
     get_page
@@ -584,6 +593,7 @@
 
     done:
     rts
+.endif
 .endproc
 
 ; ---------------------------------------------------------------

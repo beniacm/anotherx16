@@ -1,0 +1,883 @@
+; vid.s -- native (stock MEGA65) build: the engine's video operations on the VIC-IV 16-colour pages
+; Part of the native MEGA65 port of AnotherX16; GPL-3.0-or-later (see LICENSE). Replaces upstream's vera.s
+; and the video parts of opcodes.s / text.s / resource.s / engine.s (update_display) for TARGET_M65N.
+;
+; Pages 0-3 (PAGEn_BASE, fill.inc): 32,000 bytes each, NCM cell layout
+;   byte = page + (y>>3)*1280 + (x>>4)*64 + (y&7)*8 + ((x&15)>>1), low nibble = even x.
+; Page operations run as MEGA65 DMA jobs: fill (one job), copy (one job), vertical-scroll copy (64 jobs:
+; rows y & 7 = rs, byte k of the 8-byte row segment, source / destination step 64). Semantics as the
+; reference renderer (native/ref awref.py, after "raw"): page argument p <= 3 itself, $FE display page,
+; $FF back page, others page 0; copy with source bit 7 (and not $FE / $FF) = vertical scroll by variable $F9
+; (-199..199), bit 6 ignored.
+; Text: the original 8x8 font (generated from the commented block of src/text.s), character cell x * 8,
+; y in pixels, drawn when x <= 39 and y <= 192, characters $20-$7F; colour & $0F.
+; Bitmaps (type 2): 4 planes x 8000 bytes (plane k = colour bit k, bit 7 = left pixel) -> page 0, one band
+; (8 rows) at a time: 4 x 320 bytes attic -> STAGE by DMA, converted with 4 lookup tables, band -> page 0.
+; Flip (update_display): page and palette into the frame interrupt's flip request (sys.s), deadline from
+; the game's pause slices (variable $FF): M65N_PACE_ABS = 1 absolute timeline, else relative (see NOTES).
+
+.setcpu "4510"
+.macpack longbranch
+.include "m65n/layout.inc"
+.include "m65n/fill.inc"
+.include "engine.inc"
+.include "polygon.inc"
+
+.import dma_run, dj_smb, dj_dmb, dj_sstep, dj_dstep, dj_cmd, dj_cnt, dj_src, dj_dst
+.import flip_req, flip_scr, flip_dl, flip_at, pal_req, pal_buf, slices, scr_of_page
+.importzp fp0, fp1, text, text_col
+.import res_off0, res_off1, res_off2
+.export parse_polygon, vid_fill_page, vid_copy_page, display_text, bitmap_load, update_display, vid_pg
+.exportzp polygon_info, draw_page_base
+
+.macro LDA_FAR zp
+	.byte $EA, $B2, zp	; lda [zp],z
+.endmacro
+.macro STA_FAR zp
+	.byte $EA, $92, zp	; sta [zp],z
+.endmacro
+
+.segment "EXTZP" : zeropage
+polygon_info:	.tag polygon_data
+
+.segment "ZPE2" : zeropage
+draw_page_base:	.res 3
+v_t:		.res 2
+v_cnt:		.res 1
+v_x:		.res 1
+v_y:		.res 1
+v_sx:		.res 1
+
+.segment "ZEROPAGE"
+pl:		.res 2		; bitmap: plane row pointer
+ob:		.res 2		; bitmap: output pointer
+
+.segment "BSS"
+last_dl:	.res 2
+sc_a:		.res 3		; scroll copy: source page base
+sc_b:		.res 3
+sc_rs:		.res 1
+sc_k:		.res 1
+sc_rd:		.res 1
+sc_bd:		.res 1		; destination band of source band 0 (signed)
+sc_m0:		.res 1		; first source band
+sc_n:		.res 1		; bands
+sc_t:		.res 2
+bm_res:		.res 1
+bm_band:	.res 1
+bm_i:		.res 1
+bm_r:		.res 1
+p0:		.res 1
+p1:		.res 1
+p2:		.res 1
+p3:		.res 1
+txt_cc:		.res 1
+
+.segment "RODATA"
+page_hi:	.byte >PAGE0_BASE, >PAGE1_BASE, >PAGE2_BASE, >PAGE3_BASE
+page_bank:	.byte ^PAGE0_BASE, ^PAGE1_BASE, ^PAGE2_BASE, ^PAGE3_BASE
+; bitmap conversion: T_j[p] = bit (7 - 2j) of p -> bit 0 (even pixel, low nibble), bit (6 - 2j) -> bit 4
+.repeat 4, j
+.ident(.sprintf("bt%d", j)):
+	.repeat 256, p
+	.byte ((p >> (7 - 2 * j)) & 1) | (((p >> (6 - 2 * j)) & 1) << 4)
+	.endrepeat
+.endrepeat
+; text: the original font, characters $20-$7F (generated: bin/m65n/inc/m65n/font_orig.inc)
+font:
+.include "m65n/font_orig.inc"
+nib_mask:	.byte $00, $F0, $0F, $FF	; glyph bit pair (left, right) -> byte mask (left = low nibble)
+
+.segment "CODE"
+
+; page argument A -> page 0..3 in A (awref pg(): <= 3 itself, $FF back page, $FE display page, else 0)
+.proc vid_pg
+	cmp #4
+	bcc done
+	cmp #$FF
+	bne :+
+	lda state+engine::buffer_page
+	and #3
+	rts
+:	cmp #$FE
+	bne :+
+	lda state+engine::display_page
+	and #3
+	rts
+:	lda #0
+done:	rts
+.endproc
+
+; tasks.s's drawing opcodes: the polygon module into the selected page
+.proc parse_polygon
+	lda state+engine::draw_page
+	and #3
+	tax
+	lda #0
+	sta draw_page_base
+	lda page_hi,x
+	sta draw_page_base+1
+	lda page_bank,x
+	sta draw_page_base+2
+	jmp draw_shape
+.endproc
+
+; dmajob destination := page X (0..3) + A * 256 (A <= 125), step 1 both, MB 0
+.proc dst_page
+	clc
+	adc page_hi,x
+	sta dj_dst+1
+	lda page_bank,x
+	adc #0
+	sta dj_dst+2
+	lda #0
+	sta dj_dst
+	sta dj_dmb
+	sta dj_smb
+	lda #1
+	sta dj_sstep
+	sta dj_dstep
+	rts
+.endproc
+
+; FILLP: A = page argument, X = colour
+.proc vid_fill_page
+	phx
+	jsr vid_pg
+	tax
+	lda #0
+	jsr dst_page
+	pla
+	and #$0F
+	sta v_t
+	asl
+	asl
+	asl
+	asl
+	ora v_t
+	sta dj_src
+	lda #3
+	sta dj_cmd
+	lda #<PAGE_BYTES
+	sta dj_cnt
+	lda #>PAGE_BYTES
+	sta dj_cnt+1
+	jmp dma_run
+.endproc
+
+; COPYP: A = source argument, X = destination argument (vertical scroll: engine variable $F9)
+.proc vid_copy_page
+	sta v_t
+	txa
+	jsr vid_pg
+	sta v_t+1		; destination page
+	lda v_t
+	cmp #$FE
+	bcs plain
+	and #$BF
+	bmi scroll
+	; plain copy of page (A & $BF)
+	jsr vid_pg
+	bra copy
+plain:	jsr vid_pg
+copy:	cmp v_t+1
+	beq done
+	tax
+	lda #0
+	sta dj_src
+	lda page_hi,x
+	sta dj_src+1
+	lda page_bank,x
+	sta dj_src+2
+	ldx v_t+1
+	lda #0
+	jsr dst_page
+	lda #0
+	sta dj_cmd
+	lda #<PAGE_BYTES
+	sta dj_cnt
+	lda #>PAGE_BYTES
+	sta dj_cnt+1
+	jmp dma_run
+done:	rts
+scroll:	and #3
+	jsr vid_pg
+	cmp v_t+1
+	beq done
+	tax
+	; -199 <= vscroll <= 199, else nothing
+	lda engine_vars+256+$F9
+	bmi vsneg
+	bne done		; >= 256
+	lda engine_vars+$F9
+	cmp #200
+	bcs done
+	bra ok
+vsneg:	cmp #$FF
+	bne done		; < -256
+	lda engine_vars+$F9
+	cmp #<-199
+	bcc done		; < -199
+ok:	lda #0
+	sta sc_a
+	sta sc_b
+	lda page_hi,x
+	sta sc_a+1
+	lda page_bank,x
+	sta sc_a+2
+	ldx v_t+1
+	lda page_hi,x
+	sta sc_b+1
+	lda page_bank,x
+	sta sc_b+2
+	jmp scroll_copy
+.endproc
+
+; 64 DMA jobs: for rs 0..7 (row in band), k 0..7 (byte of the row segment): bands with step 64
+.proc scroll_copy
+	lda #0
+	sta dj_cmd
+	sta dj_smb
+	sta dj_dmb
+	lda #64
+	sta dj_sstep
+	sta dj_dstep
+	stz sc_rs
+rs_loop:
+	; t = rs + vscroll (16-bit signed); rd = t & 7; bd = t >> 3 (arithmetic)
+	clc
+	lda sc_rs
+	adc engine_vars+$F9
+	sta sc_t
+	lda #0
+	adc engine_vars+256+$F9
+	sta sc_t+1
+	lda sc_t
+	and #7
+	sta sc_rd
+	lda sc_t+1
+	cmp #$80
+	ror
+	ror sc_t
+	cmp #$80
+	ror
+	ror sc_t
+	cmp #$80
+	ror
+	ror sc_t		; sc_t = bd (-25..25, fits 8 bits signed)
+	lda sc_t
+	sta sc_bd
+	; m0 = max(0, -bd), m1 = min(24, 24 - bd); n = m1 - m0 + 1
+	bmi bneg
+	lda #0
+	sta sc_m0
+	lda #25
+	sec
+	sbc sc_bd		; n = 25 - bd
+	jeq next_rs
+	jmi next_rs
+	sta sc_n
+	bra jobs
+bneg:	eor #$FF
+	clc
+	adc #1			; -bd
+	sta sc_m0
+	lda #25
+	sec
+	sbc sc_m0		; n = 25 + bd
+	jeq next_rs
+	jmi next_rs
+	sta sc_n
+jobs:	; count = n * 20
+	lda sc_n
+	sta v_t
+	lda #0
+	sta v_t+1
+	ldx #2
+:	asl v_t
+	rol v_t+1
+	dex
+	bne :-			; x 4
+	lda v_t
+	sta dj_cnt
+	lda v_t+1
+	sta dj_cnt+1
+	asl v_t
+	rol v_t+1
+	asl v_t
+	rol v_t+1		; x 16
+	clc
+	lda dj_cnt
+	adc v_t
+	sta dj_cnt
+	lda dj_cnt+1
+	adc v_t+1
+	sta dj_cnt+1
+	stz sc_k
+k_loop:	; source = A + m0 * 1280 + rs * 8 + k
+	lda sc_m0
+	ldx #0
+	jsr band_x5		; A = m0 * 5 (high byte offset), carry clear
+	adc sc_a+1
+	sta dj_src+1
+	lda sc_a+2
+	adc #0
+	sta dj_src+2
+	lda sc_rs
+	asl
+	asl
+	asl
+	ora sc_k
+	sta dj_src
+	; destination = B + (bd + m0) * 1280 + rd * 8 + k
+	clc
+	lda sc_bd
+	adc sc_m0
+	jsr band_x5
+	adc sc_b+1
+	sta dj_dst+1
+	lda sc_b+2
+	adc #0
+	sta dj_dst+2
+	lda sc_rd
+	asl
+	asl
+	asl
+	ora sc_k
+	sta dj_dst
+	jsr dma_run
+	inc sc_k
+	lda sc_k
+	cmp #8
+	bne k_loop
+next_rs:
+	inc sc_rs
+	lda sc_rs
+	cmp #8
+	jne rs_loop
+	lda #1
+	sta dj_sstep
+	sta dj_dstep
+	rts
+band_x5:			; A (0..24) * 5 -> A, carry clear
+	sta v_cnt
+	asl
+	asl
+	clc
+	adc v_cnt
+	clc
+	rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------
+; DTEXT: text = string (after its 2-byte id), X = column, Y = row (pixels), text_col = colour (low nibble)
+.proc display_text
+	stx v_sx
+	stx v_x
+	sty v_y
+	lda text_col
+	and #$0F
+	sta txt_cc
+	asl
+	asl
+	asl
+	asl
+	ora txt_cc
+	sta txt_cc		; colour in both nibbles
+	lda state+engine::draw_page
+	and #3
+	tax
+	lda page_bank,x
+	sta fp1+2
+	lda page_hi,x
+	sta fp1+1		; fp1 = page base (low byte 0)
+	stz fp1+3
+loop:	ldy #0
+	lda (text),y
+	beq done
+	cmp #$0A
+	bne char
+	lda v_sx
+	sta v_x
+	lda v_y
+	clc
+	adc #8
+	bcc :+
+	lda #$FF		; (past the bottom: nothing more is drawn)
+:	sta v_y
+	bra next
+char:	ldx v_x
+	cpx #40
+	bcs adv
+	ldx v_y
+	cpx #193
+	bcs adv
+	cmp #$20
+	bcc adv
+	cmp #$80
+	bcs adv
+	jsr glyph
+adv:	inc v_x
+next:	inc text
+	bne loop
+	inc text+1
+	bra loop
+done:	rts
+
+; A = character $20-$7F at (v_x, v_y)
+glyph:	sec
+	sbc #$20
+	sta v_t
+	lda #0
+	sta v_t+1
+	asl v_t
+	rol v_t+1
+	asl v_t
+	rol v_t+1
+	asl v_t
+	rol v_t+1
+	clc
+	lda v_t
+	adc #<font
+	sta gl+1
+	lda v_t+1
+	adc #>font
+	sta gl+2
+	lda #0
+	sta v_cnt		; glyph row r
+grow:	; fp0 = page + ((y + r) >> 3) * 1280 + (x >> 1) * 64 + ((y + r) & 7) * 8 + (x & 1) * 4
+	lda v_y
+	clc
+	adc v_cnt
+	sta v_t
+	and #7
+	asl
+	asl
+	asl
+	sta fp0
+	lda v_x
+	and #1
+	asl
+	asl
+	ora fp0
+	sta fp0
+	lda v_x
+	lsr
+	sta v_t+1		; cell column
+	and #3
+	lsr
+	ror
+	ror			; (column & 3) * 64 -> bits 6-7
+	ora fp0
+	sta fp0
+	lda v_t+1
+	lsr
+	lsr			; column >> 2 = high byte of column * 64
+	sta v_t+1
+	lda v_t
+	lsr
+	lsr
+	lsr			; band
+	sta v_t
+	asl
+	asl
+	adc v_t			; band * 5 (carry clear: band <= 24)
+	adc v_t+1
+	adc fp1+1
+	sta fp0+1
+	lda fp1+2
+	adc #0
+	sta fp0+2
+	lda #0
+	sta fp0+3
+	ldx v_cnt
+gl:	lda $FFFF,x		; glyph row (self-modified address)
+	sta v_t
+	ldz #0
+@pair:	lda v_t
+	rol
+	rol
+	rol			; bits 7, 6 -> bits 1, 0 (bit 1 = left pixel)
+	and #3
+	tay
+	lda v_t
+	asl
+	asl
+	sta v_t
+	cpy #0
+	beq @nx
+	; byte = (byte & ~mask) | (colour & mask)
+	lda nib_mask,y
+	eor #$FF
+	sta mtmp
+	LDA_FAR fp0
+	and mtmp
+	sta mtmp2
+	lda nib_mask,y
+	and txt_cc
+	ora mtmp2
+	STA_FAR fp0
+@nx:	inz
+	cpz #4
+	bne @pair
+	ldz #0
+	inc v_cnt
+	lda v_cnt
+	cmp #8
+	jne grow
+	rts
+mtmp:	.byte 0
+mtmp2:	.byte 0
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------
+; bitmap resource X (type 2) -> page 0
+.proc bitmap_load
+	stx bm_res
+	stz bm_band
+band:	; 4 planes x 320 bytes of this band: image + offset + k * 8000 + band * 320 -> BMP_PLANES + k * 320
+	ldy #0			; plane k
+plane:	ldx bm_res
+	lda res_off0,x
+	sta fp0
+	lda res_off1,x
+	sta fp0+1
+	lda res_off2,x
+	sta fp0+2
+	lda #>(IMAGE >> 16)
+	sta fp0+3
+	; + k * 8000 + band * 320
+	clc
+	lda fp0
+	adc k8000_lo,y
+	sta fp0
+	lda fp0+1
+	adc k8000_hi,y
+	sta fp0+1
+	bcc :+
+	inc fp0+2
+:	ldx bm_band
+	clc
+	lda fp0
+	adc b320_lo,x
+	sta fp0
+	lda fp0+1
+	adc b320_hi,x
+	sta fp0+1
+	bcc :+
+	inc fp0+2
+:	jsr src_far
+	lda #0
+	sta dj_cmd
+	sta dj_dmb
+	sta dj_dst+2
+	lda #1
+	sta dj_sstep
+	sta dj_dstep
+	lda #<320
+	sta dj_cnt
+	lda #>320
+	sta dj_cnt+1
+	lda k320_lo,y
+	sta dj_dst
+	lda k320_hi,y
+	sta dj_dst+1
+	jsr dma_run
+	iny
+	cpy #4
+	bne plane
+	; convert: rows r 0..7, plane bytes i 0..39
+	stz bm_r
+brow:	ldx bm_r
+	lda r40,x
+	sta pl
+	lda r40h,x
+	sta pl+1		; plane 0 row r (+320 k: offsets below)
+	lda r8,x
+	sta ob
+	lda #>BMP_BAND
+	sta ob+1
+	stz bm_i
+byte:	ldy bm_i
+	lda (pl),y
+	sta p0
+	; planes 1..3 at +320, +640, +960: via a second pointer
+	clc
+	lda pl
+	adc #<320
+	sta v_t
+	lda pl+1
+	adc #>320
+	sta v_t+1
+	lda (v_t),y
+	sta p1
+	clc
+	lda v_t
+	adc #<320
+	sta v_t
+	lda v_t+1
+	adc #>320
+	sta v_t+1
+	lda (v_t),y
+	sta p2
+	clc
+	lda v_t
+	adc #<320
+	sta v_t
+	lda v_t+1
+	adc #>320
+	sta v_t+1
+	lda (v_t),y
+	sta p3
+	; output offset: (i >> 1) * 64 + (i & 1) * 4 from ob
+	ldy #0
+	.repeat 4, j
+	ldx p3
+	lda .ident(.sprintf("bt%d", j)),x
+	asl
+	ldx p2
+	ora .ident(.sprintf("bt%d", j)),x
+	asl
+	ldx p1
+	ora .ident(.sprintf("bt%d", j)),x
+	asl
+	ldx p0
+	ora .ident(.sprintf("bt%d", j)),x
+	sta (ob),y
+	iny
+	.endrepeat
+	; next output position: i even -> +4, i odd -> +60
+	lda bm_i
+	and #1
+	tax
+	clc
+	lda ob
+	adc ostep,x
+	sta ob
+	bcc :+
+	inc ob+1
+:	inc bm_i
+	lda bm_i
+	cmp #40
+	jne byte
+	inc bm_r
+	lda bm_r
+	cmp #8
+	jne brow
+	; band -> page 0
+	lda #0
+	sta dj_cmd
+	sta dj_smb
+	sta dj_src+2
+	lda #<BMP_BAND
+	sta dj_src
+	lda #>BMP_BAND
+	sta dj_src+1
+	lda #<BAND_BYTES
+	sta dj_cnt
+	lda #>BAND_BYTES
+	sta dj_cnt+1
+	lda bm_band
+	asl
+	asl
+	adc bm_band		; band * 5
+	ldx #0
+	jsr dst_page
+	jsr dma_run
+	inc bm_band
+	lda bm_band
+	cmp #25
+	jne band
+	rts
+src_far:			; dmajob source := fp0 (attic)
+	lda fp0
+	sta dj_src
+	lda fp0+1
+	sta dj_src+1
+	lda fp0+2
+	and #$0F
+	sta dj_src+2
+	lda fp0+2
+	lsr
+	lsr
+	lsr
+	lsr
+	sta v_cnt
+	lda fp0+3
+	asl
+	asl
+	asl
+	asl
+	ora v_cnt
+	sta dj_smb
+	rts
+k8000_lo:	.byte <0, <8000, <16000, <24000
+k8000_hi:	.byte >0, >8000, >16000, >24000
+k320_lo:	.byte <(BMP_PLANES), <(BMP_PLANES + 320), <(BMP_PLANES + 640), <(BMP_PLANES + 960)
+k320_hi:	.byte >(BMP_PLANES), >(BMP_PLANES + 320), >(BMP_PLANES + 640), >(BMP_PLANES + 960)
+b320_lo:
+	.repeat 25, b
+	.byte <(b * 320)
+	.endrepeat
+b320_hi:
+	.repeat 25, b
+	.byte >(b * 320)
+	.endrepeat
+r40:
+	.repeat 8, r
+	.byte <(BMP_PLANES + r * 40)
+	.endrepeat
+r40h:
+	.repeat 8, r
+	.byte >(BMP_PLANES + r * 40)
+	.endrepeat
+r8:
+	.repeat 8, r
+	.byte <(BMP_BAND + r * 8)
+	.endrepeat
+ostep:	.byte 4, 60
+.endproc
+.assert <BMP_PLANES = 0 && <BMP_BAND = 0, error, "bitmap staging must be page aligned"
+
+; ---------------------------------------------------------------------------------------------------------
+; BLITP: A = page argument ($FE: none, $FF: swap). Palette, page and pacing; returns after the flip.
+.proc update_display
+	cmp #$FE
+	beq pal
+	cmp #$FF
+	bne set
+	ldx state+engine::display_page
+	lda state+engine::buffer_page
+	sta state+engine::display_page
+	stx state+engine::buffer_page
+	bra pal
+set:	sta state+engine::display_page
+pal:	lda #0
+	sta v_cnt		; palette with this flip?
+	lda state+engine::next_palette
+	cmp #$FF
+	beq nopal
+	cmp #32
+	bcs :+
+	jsr pal_prepare
+	lda #1
+	sta v_cnt
+:	lda #$FF
+	sta state+engine::next_palette
+nopal:	; deadline
+.if .defined(M65N_PACE_ABS)
+	; absolute: the previous deadline + pause slices; more than PACE_CAP slices late -> from now
+	clc
+	lda last_dl
+	adc engine_vars+$FF
+	sta flip_dl
+	lda last_dl+1
+	adc #0
+	sta flip_dl+1
+	sec
+	lda slices
+	sbc flip_dl
+	tax
+	lda slices+1
+	sbc flip_dl+1
+	bmi :+			; deadline ahead
+	bne late
+	cpx #PACE_CAP + 1
+	bcc :+
+late:	lda slices
+	sta flip_dl
+	lda slices+1
+	sta flip_dl+1
+:
+.else
+	; relative (as rawgl's op_updateDisplay): pause slices counted from the previous flip
+	clc
+	lda flip_at
+	adc engine_vars+$FF
+	sta flip_dl
+	lda flip_at+1
+	adc #0
+	sta flip_dl+1
+.endif
+	lda flip_dl
+	sta last_dl
+	lda flip_dl+1
+	sta last_dl+1
+	lda state+engine::display_page
+	and #3
+	tax
+	lda scr_of_page,x
+	sei
+	sta flip_scr
+	lda v_cnt
+	sta pal_req
+	lda #1
+	sta flip_req
+	cli
+:	lda flip_req
+	bne :-
+	inc ST_BLITS
+	bne :+
+	inc ST_BLITS+1
+	bne :+
+	inc ST_BLITS+2
+	bne :+
+	inc ST_BLITS+3
+:	rts
+.endproc
+.ifndef PACE_CAP
+PACE_CAP = 10			; absolute timeline: at most 200 ms are caught up
+.endif
+
+; palette A (0..31) of the part's palette resource (PAL_COPY) -> pal_buf (red, green, blue x 16)
+.proc pal_prepare
+	sta v_t
+	lsr
+	lsr
+	lsr			; index >> 3: high byte of index * 32
+	clc
+	adc #>PAL_COPY
+	sta v_t+1
+	lda v_t
+	asl
+	asl
+	asl
+	asl
+	asl			; (index & 7) * 32
+	sta v_t
+	ldy #0
+	ldx #0
+:	lda (v_t),y		; 0000RRRR
+	and #$0F
+	sta pal_buf,x
+	asl
+	asl
+	asl
+	asl
+	ora pal_buf,x
+	sta pal_buf,x
+	iny
+	lda (v_t),y		; GGGGBBBB
+	and #$0F
+	sta pal_buf+32,x
+	asl
+	asl
+	asl
+	asl
+	ora pal_buf+32,x
+	sta pal_buf+32,x
+	lda (v_t),y
+	and #$F0
+	sta pal_buf+16,x
+	lsr
+	lsr
+	lsr
+	lsr
+	ora pal_buf+16,x
+	sta pal_buf+16,x
+	iny
+	inx
+	cpx #16
+	bne :-
+	rts
+.endproc

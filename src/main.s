@@ -42,7 +42,11 @@
 ; ---------------------------------------------------------------
 ; Main program
 ; ---------------------------------------------------------------
-.ifdef TARGET_M65
+.ifdef TARGET_M65N
+    ; native MEGA65 build: entry from src/m65n/sys.s (machine, picture and frame interrupt set up)
+.export main_m65n
+main_m65n:
+.elseif .defined(TARGET_M65)
     ; MEGA65 build: the data file holds the unpacked resources (no unpacker); entry from the shim
 .export main_m65
 main_m65:
@@ -52,8 +56,10 @@ main_m65:
 .endif
     ; Load game resources
     jsr init_resources
+.ifndef TARGET_M65N
     ; Set video modes and clear screen
     jsr init_vera
+.endif
     ; Setup keyboard and audio
     jsr init_irq 
     ; Initialize engine state

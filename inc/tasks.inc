@@ -12,6 +12,13 @@ MAX_TASKS = 64
 ; Read script byte
 ; Returns: A = byte read
 ; ---------------------------------------------------------------
+.ifdef TARGET_M65N
+; native MEGA65 build: bytecode through the cache of src/m65n/res.s (changes X, Y)
+.global m65n_rsb
+.macro read_script_byte
+    jsr m65n_rsb
+.endmacro
+.else
 .macro read_script_byte
     ; note: do we need to use all 32 bits of pointer?
     ldy #resource::pointer
@@ -32,3 +39,4 @@ MAX_TASKS = 64
 
    ; rts ; value is in A
 .endmacro
+.endif

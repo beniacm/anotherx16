@@ -18,7 +18,11 @@
 .include "polygon.inc"
 .include "sample.inc"
 
+.ifdef M65N_START_PART
+STARTING_PART = M65N_START_PART ; (native MEGA65 test builds: start a part directly)
+.else
 STARTING_PART = 0
+.endif
 
 .segment "EXTZP" : zeropage
     state:   .res .sizeof(engine)
@@ -141,6 +145,7 @@ STARTING_PART = 0
     rts
 .endproc
 
+.ifndef TARGET_M65N ; (native MEGA65 build: set_part in src/m65n/res.s, update_display in src/m65n/vid.s)
 ; ---------------------------------------------------------------
 ; Set Part - loads the relevant resources for the part
 ; A: part number
@@ -265,3 +270,4 @@ STARTING_PART = 0
     done:
     rts
 .endproc
+.endif

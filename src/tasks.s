@@ -200,6 +200,7 @@
 ; Little Endian
 ; ---------------------------------------------------------------
 
+.ifndef TARGET_M65N ; (native MEGA65 build: src/m65n/res.s)
 .proc read_script_word
     ; Get first byte
     ldy #resource::pointer
@@ -228,6 +229,7 @@
     done:
     rts ; value is in A
 .endproc
+.endif
 
 ; ---------------------------------------------------------------
 ; Execute task
