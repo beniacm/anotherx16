@@ -694,6 +694,15 @@ byte:	ldy bm_i
 	lda bm_band
 	cmp #25
 	jne band
+.ifdef M65N_BMPSTOP
+	; test build: stop right after the first bitmap load (page 0 for the byte-exact check), resource in
+	; ST_STOP+1
+	lda bm_res
+	sta ST_STOP+1
+	lda #$B1
+	sta ST_STOP
+:	bra :-
+.endif
 	rts
 k8000_lo:	.byte <0, <8000, <16000, <24000
 k8000_hi:	.byte >0, >8000, >16000, >24000
