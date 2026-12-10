@@ -143,6 +143,7 @@ class VM:
         self.part = None
         self.next_part = None
         self.trace = None
+        self.sprites = None         # list: (t, thread, polygon offset, x, y) of every sprite drawn
         self.input_fn = None        # t_ms -> joystick bits (b0 up b1 down b2 left b3 right b4 fire)
 
     def set_input(self, bits):
@@ -223,17 +224,21 @@ class VM:
                 self.fb(); self.fb(); self.fb()
                 continue
             if op & 0x40:
-                self.fw()
+                off = self.fw() * 2
                 if op & 0x20:
-                    self.fb()
+                    x = self.fb() + (0x100 if op & 0x10 else 0)
                 elif op & 0x10:
-                    self.fb()
+                    x = v[self.fb()]
                 else:
-                    self.fw()
-                if op & 0x08 or op & 0x04:
-                    self.fb()
+                    x = s16(self.fw())
+                if op & 0x08:
+                    y = self.fb()
+                elif op & 0x04:
+                    y = v[self.fb()]
                 else:
-                    self.fw()
+                    y = s16(self.fw())
+                if self.sprites is not None:
+                    self.sprites.append((self.t, self.cur, off, x, y))
                 if (op & 3) in (1, 2):
                     self.fb()
                 continue
