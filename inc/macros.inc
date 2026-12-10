@@ -565,3 +565,6 @@ end:
 .endscope
 .endmacro
 
+
+; MEGA65 port: target-dependent instructions
+.include "target.inc"

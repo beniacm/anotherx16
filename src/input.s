@@ -33,7 +33,11 @@
 .proc init_input
     lda #1
     sta joy_type
+.ifdef TARGET_M65
+    jsr JOYSTICK_GET
+.else
     jsr $FF56 ; JOYSTICK_GET
+.endif
 
     cpy #$00 ; if y is $00, joystick 1 is present
     beq joystick_present
@@ -52,7 +56,11 @@
 .proc update_joystick
     ; Get joystick state
     lda joy_type
+.ifdef TARGET_M65
+    jsr JOYSTICK_GET
+.else
     jsr $FF56 ; JOYSTICK_GET
+.endif
 
     ; .A contains byte 0 (d-pad + face buttons)
     ; .X contains byte 1 (shoulder buttons + A/X buttons)

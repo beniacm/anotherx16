@@ -74,3 +74,10 @@ keyboardtest.asm
 
 # Repo stuff
 !screenshot.png
+
+# MEGA65 port: our scripts, local build output and the game data (never committed)
+!scripts/m65/*.py
+check_x16.log
+*.M65
+*.D81
+*.PRG

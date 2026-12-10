@@ -42,8 +42,14 @@
 ; ---------------------------------------------------------------
 ; Main program
 ; ---------------------------------------------------------------
+.ifdef TARGET_M65
+    ; MEGA65 build: the data file holds the unpacked resources (no unpacker); entry from the shim
+.export main_m65
+main_m65:
+.else
     ; Unpack all the game data and save to disk
     jsr unpacker_start
+.endif
     ; Load game resources
     jsr init_resources
     ; Set video modes and clear screen
@@ -67,7 +73,12 @@
 .export exit
 exit:
     jsr remove_irq
+.ifdef TARGET_M65
+.import m65_exit_error
+    jmp m65_exit_error ; MEGA65: message stays until a key, then a reset-like exit
+.else
     jmp $FF47 ; basic warm start
+.endif
 
 ; ---------------------------------------------------------------
 ; End of main program

@@ -244,8 +244,8 @@ STARTING_PART = 0
         ; 60Hz wait
         lda frame_early ; if interrupt has not been triggered then wait
         beq no_wait
-        wai ; target 30fps
-        wai
+        WAIT_INT ; target 30fps
+        WAIT_INT
         
     no_wait:
         lda #2

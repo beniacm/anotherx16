@@ -71,14 +71,14 @@
     lsr
     lsr
     lsr ; divide by 32 (8kb bank)
-    sta RAM_BANK
+    RAMBANK_STA_TMP
     tya
     asl
     asl
     asl ; multiply by 8
-    ora RAM_BANK ; combine with bank number
+    RAMBANK_ORA ; combine with bank number
     inc ; assumes first resource bank is $01
-    sta RAM_BANK
+    RAMBANK_STA
 
     ; Calculate address
     txa
@@ -103,13 +103,13 @@
     ; Calculate bank number
     tya
     asl_a 3
-    sta RAM_BANK
+    RAMBANK_STA_TMP
     txa
     lsr_a 5
-    ora RAM_BANK
+    RAMBANK_ORA
 
     inc ; assumes first resource bank is $01
-    sta RAM_BANK
+    RAMBANK_STA
     
     ; Calculate address
     txa
@@ -211,14 +211,14 @@
     lsr
     lsr
     lsr ; divide by 32 (8kb bank)
-    sta RAM_BANK
+    RAMBANK_STA_TMP
     tya
     asl
     asl
     asl ; multiply by 8
-    ora RAM_BANK ; combine with bank number
+    RAMBANK_ORA ; combine with bank number
     inc ; assumes first resource bank is $01
-    sta RAM_BANK
+    RAMBANK_STA
 
     ; Calculate address
     txa
@@ -237,7 +237,7 @@
     lda addr_ptr+1
     cmp #$C0            ; Check if beyond bank boundary ($C0 > $BF)
     bne read_next_byte  ; Still within current bank
-    inc RAM_BANK
+    RAMBANK_INC
     lda #$A0
     sta addr_ptr+1     ; Reset to first page of new bank
     
@@ -259,14 +259,14 @@
     lsr
     lsr
     lsr ; divide by 32 (8kb bank)
-    sta RAM_BANK
+    RAMBANK_STA_TMP
     tya
     asl
     asl
     asl ; multiply by 8
-    ora RAM_BANK ; combine with bank number
+    RAMBANK_ORA ; combine with bank number
     inc ; assumes first resource bank is $01
-    sta RAM_BANK
+    RAMBANK_STA
     ; Calculate address
     txa
     and #$1F
@@ -296,7 +296,7 @@
         lda load_byte+2
         cmp #$C0            ; Check if beyond bank boundary ($C0 > $BF)
         bne read_loop       ; Still within current bank
-        inc RAM_BANK        ; Reached bank boundary - switch to next bank
+        RAMBANK_INC        ; Reached bank boundary - switch to next bank
         lda #$A0
         sta load_byte+2     ; Reset to first page of new bank
         bra read_loop

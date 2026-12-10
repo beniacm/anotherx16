@@ -181,7 +181,7 @@
         lda #1
         jsr CLOSE ; close the file, if it was open
         jsr CINT
-        wai
+        WAIT_INT
         ldx #0
         @error_loop:
             lda str_error_memlist_bin,x
@@ -258,7 +258,7 @@
 
     ; load the file directly from disk
     lda next_bank
-    sta RAM_BANK
+    RAMBANK_STA
 
     lda #0
     ldx #8
@@ -320,7 +320,7 @@
     lda (res_ptr),y
     adc next_offset+3
     sta next_offset+3
-    lda RAM_BANK
+    RAMBANK_LDA
     sta next_bank
 
     resource_loaded:
@@ -331,7 +331,7 @@
     invalid_resource_error:
         jsr CINT
         ldx #0
-        wai
+        WAIT_INT
         @error_loop:
             lda str_error_invalid_resource_num,x
             beq @error_end
