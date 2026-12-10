@@ -142,6 +142,24 @@ class VM:
         self.blits = []
         self.part = None
         self.next_part = None
+        self.trace = None
+        self.input_fn = None        # t_ms -> joystick bits (b0 up b1 down b2 left b3 right b4 fire)
+
+    def set_input(self, bits):
+        """The X16 build's update_input (src/input.s): direction and action variables once per frame."""
+        v = self.vars
+        kf = (1 if bits & 8 else 0) | (2 if bits & 4 else 0) | (4 if bits & 2 else 0) | (8 if bits & 1 else 0)
+        kf |= 0x80 if bits & 16 else 0
+        v[0xFC] = 1 if kf & 1 else (-1 if kf & 2 else 0)
+        if kf & 4:
+            v[0xFB] = 1; v[0xE5] = 1
+        elif kf & 8:
+            v[0xFB] = -1; v[0xE5] = -1
+        else:
+            v[0xFB] = 0; v[0xE5] = 0
+        v[0xFA] = 1 if kf & 0x80 else 0
+        v[0xFD] = kf
+        v[0xFE] = kf
 
     def set_part(self, p):
         self.part = p
@@ -168,6 +186,8 @@ class VM:
         if self.next_part is not None:
             self.set_part(self.next_part)
             self.next_part = None
+        if self.input_fn is not None:
+            self.set_input(self.input_fn(self.t))
         for i in range(64):
             self.state[i] = self.next_state[i]
             n = self.next_pc[i]
@@ -190,7 +210,14 @@ class VM:
         """Run until yield / kill. Returns True if a blit happened."""
         v = self.vars
         blit = False
+        steps = 0
         while True:
+            steps += 1
+            if steps > 200000:          # a loop without a yield: give up this frame (model limit)
+                self.events.append((self.t, 'runaway', self.cur, self.p))
+                return blit
+            if self.trace is not None:
+                self.trace.append((self.cur, self.p, self.code[self.p]))
             op = self.fb()
             if op & 0x80:
                 self.fb(); self.fb(); self.fb()
@@ -274,7 +301,8 @@ class VM:
                 self.pc[self.cur] = 0xFFFF
                 return blit
             elif op == 0x12:
-                self.fw(); self.fb(); self.fb(); self.fb()
+                sid = self.fw(); self.fb(); self.fb(); self.fb()
+                self.events.append((self.t, 'text', sid))
             elif op == 0x13:
                 a = self.fb(); v[a] = s16(v[a] - v[self.fb()])
             elif op == 0x14:
