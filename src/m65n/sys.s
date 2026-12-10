@@ -99,6 +99,74 @@ dj_dst:	.byte 0, 0, 0
 	rts
 .endproc
 
+; run dmajob (a copy) and split it in two when the source crosses a 1 MB boundary: the DMA's addresses
+; wrap inside their megabyte (Xemu dma65.c DMA_ADDRESSING; resources in the attic image can straddle
+; $8100000). Destination stays inside its megabyte (chip RAM, colour RAM). Keeps X, Y.
+.export dma_copy_split
+.proc dma_copy_split
+	; room = $100000 - (src bank nibble, src high, src low)
+	sec
+	lda #0
+	sbc dj_src
+	sta room
+	lda #0
+	sbc dj_src+1
+	sta room+1
+	lda dj_src+2
+	and #$0F
+	eor #$0F		; $10 - nibble - borrow: (15 - nibble) + carry
+	adc #0
+	sta room+2		; (room+2 = $10 when src20 = 0: never smaller than a count)
+	; count (16 bits) <= room?
+	lda room+2
+	bne whole
+	lda dj_cnt+1
+	cmp room+1
+	bcc whole
+	bne split
+	lda dj_cnt
+	cmp room
+	bcc whole
+	beq whole
+split:	lda dj_cnt		; rest = count - room
+	sec
+	sbc room
+	sta rest
+	lda dj_cnt+1
+	sbc room+1
+	sta rest+1
+	lda room
+	sta dj_cnt
+	lda room+1
+	sta dj_cnt+1
+	jsr dma_run
+	; second part: source = next MB, offset 0; destination + room
+	inc dj_smb
+	lda #0
+	sta dj_src
+	sta dj_src+1
+	lda dj_src+2
+	and #$F0
+	sta dj_src+2
+	clc
+	lda dj_dst
+	adc room
+	sta dj_dst
+	lda dj_dst+1
+	adc room+1
+	sta dj_dst+1
+	lda dj_dst+2
+	adc #0
+	sta dj_dst+2
+	lda rest
+	sta dj_cnt
+	lda rest+1
+	sta dj_cnt+1
+whole:	jmp dma_run
+room:	.byte 0, 0, 0
+rest:	.byte 0, 0
+.endproc
+
 ; dmajob source := fp0 (32-bit, attic or chip); keeps X, Y
 .proc dma_set_attic_src
 	lda fp0
@@ -148,6 +216,8 @@ dj_dst:	.byte 0, 0, 0
 	lda $DC0D
 	lda $DD0D
 	; 40.5 MHz
+	lda #65
+	sta $00			; m65-ok: CPU speed select (as POKE 0,65)
 	lda #$40
 	tsb $D031		; FAST
 	tsb $D054		; VFAST
@@ -174,7 +244,7 @@ dj_dst:	.byte 0, 0, 0
 	jsr fill0
 	lda #<ST_BLITS
 	ldx #>ST_BLITS
-	ldy #16
+	ldy #32
 	ldz #0
 	jsr fill0
 	; the ROM banks 2-3 -> attic (the sample pool overwrites them; the exit puts them back)

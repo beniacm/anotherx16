@@ -9,7 +9,7 @@
 ;   3. ROM write protection off (hypervisor trap $D641, A = $02): chip RAM $20000-$3FFFF becomes the
 ;      sample pool; the exit restores the ROM from its copy and protects it again (sys.s)
 ;   4. SEI, no MAP, no C65 ROM banking, $01 = $35, MEGA65 I/O personality; the trampoline -> $7F00
-;   trampoline: images attic -> $0210 / $A000 / $E000 / $FFFA, JMP m65n_start (sys.s)
+;   trampoline: images attic -> $0220 / $A000 / $E000 / $FFFA, JMP m65n_start (sys.s)
 ; Build options: -D M65N_PATCH=1 (loader applies upstream's optional patch of resource $15).
 
 .setcpu "4510"

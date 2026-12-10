@@ -34,5 +34,7 @@ ST_BRKPC   = $0208		; 2 bytes
 ST_FRAMES  = $020A		; 2 bytes: frame interrupts
 ST_MISS    = $020C		; 2 bytes: bytecode cache line loads
 ST_MAGIC   = $020E		; "N1" once the engine runs
+ST_DPAGE   = $0210		; page shown by the last flip (0..3)
+ST_STOP    = $0211		; $5A when a test build (M65N_STOPAT) stopped after its blit
 
 .endif

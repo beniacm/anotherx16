@@ -18,7 +18,7 @@
 .include "engine.inc"
 .include "resource.inc"
 
-.import dma_run, dj_smb, dj_dmb, dj_sstep, dj_dstep, dj_cmd, dj_cnt, dj_src, dj_dst
+.import dma_run, dma_copy_split, dj_smb, dj_dmb, dj_sstep, dj_dstep, dj_cmd, dj_cnt, dj_src, dj_dst
 .import bitmap_load, init_audio, snd_preload
 .importzp fp0
 .export init_resources, set_part, load_resource, snd_resolve, read_script_word, m65n_rsb
@@ -115,8 +115,88 @@ typ:	LDA_FAR fp0
 :	inx
 	cpx #MAX_RESOURCES
 	bne typ
+.ifdef M65N_BMPTEST
+	jmp bmp_test
+.endif
 	jmp cache_clear
 .endproc
+
+.ifdef M65N_BMPTEST
+; test build: every bitmap resource -> page 0 -> attic $8400000 + 32,000 x n (n = count), then stop with
+; "BT" in the status block's magic and the count at ST_PART
+.proc bmp_test
+	cli
+	lda ST_FRAMES
+	sta ST_BRKPC
+	lda ST_FRAMES+1
+	sta ST_BRKPC+1
+	stz r_i
+	ldx #0
+loop:	stx bt_x
+	lda res_type,x
+	cmp #TYPE_BMP
+	bne next
+	jsr res_ptr
+	bcs next
+	jsr bitmap_load
+	; page 0 -> attic
+	lda #0
+	sta dj_src
+	sta dj_src+1
+	lda #^PAGE0_BASE
+	sta dj_src+2
+	lda #0
+	sta dj_smb
+	lda #ATTIC_MB($8400000)
+	sta dj_dmb
+	ldx r_i
+	lda bt_lo,x
+	sta dj_dst
+	lda bt_mid,x
+	sta dj_dst+1
+	lda bt_hi,x
+	sta dj_dst+2
+	lda #<32000
+	sta dj_cnt
+	lda #>32000
+	sta dj_cnt+1
+	lda #0
+	sta dj_cmd
+	lda #1
+	sta dj_sstep
+	sta dj_dstep
+	jsr dma_run
+	inc r_i
+next:	ldx bt_x
+	inx
+	cpx #MAX_RESOURCES
+	bne loop
+	lda r_i
+	sta ST_PART
+	lda ST_FRAMES		; frames at the end of the test -> ST_MISS (frames at its start -> ST_BRKPC)
+	sta ST_MISS
+	lda ST_FRAMES+1
+	sta ST_MISS+1
+	lda #'B'
+	sta ST_MAGIC
+	lda #'T'
+	sta ST_MAGIC+1
+:	bra :-
+bt_x:	.byte 0
+bt_lo:
+	.repeat 16, n
+	.byte <(n * 32000)
+	.endrepeat
+bt_mid:
+	.repeat 16, n
+	.byte >(n * 32000)
+	.endrepeat
+bt_hi:
+	.repeat 16, n
+	.byte ATTIC_BANK($8400000 + n * 32000)
+	.endrepeat
+.endproc
+.endif
 
 ; fp0 := IMAGE + offset of resource X; carry set when the resource has no data; keeps X
 .proc res_ptr
@@ -186,7 +266,7 @@ go:	lda fp0
 	lda #1
 	sta dj_sstep
 	sta dj_dstep
-	jmp dma_run
+	jmp dma_copy_split
 r_lim:	.word 0
 .endproc
 

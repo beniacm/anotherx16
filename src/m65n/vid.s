@@ -23,7 +23,7 @@
 .include "engine.inc"
 .include "polygon.inc"
 
-.import dma_run, dj_smb, dj_dmb, dj_sstep, dj_dstep, dj_cmd, dj_cnt, dj_src, dj_dst
+.import dma_run, dma_copy_split, dj_smb, dj_dmb, dj_sstep, dj_dstep, dj_cmd, dj_cnt, dj_src, dj_dst
 .import flip_req, flip_scr, flip_dl, flip_at, pal_req, pal_buf, slices, scr_of_page
 .importzp fp0, fp1, text, text_col
 .import res_off0, res_off1, res_off2
@@ -582,7 +582,7 @@ plane:	ldx bm_res
 	sta dj_dst
 	lda k320_hi,y
 	sta dj_dst+1
-	jsr dma_run
+	jsr dma_copy_split
 	iny
 	cpy #4
 	bne plane
@@ -816,6 +816,9 @@ late:	lda slices
 	cli
 :	lda flip_req
 	bne :-
+	lda state+engine::display_page
+	and #3
+	sta ST_DPAGE
 	inc ST_BLITS
 	bne :+
 	inc ST_BLITS+1
@@ -823,8 +826,85 @@ late:	lda slices
 	inc ST_BLITS+2
 	bne :+
 	inc ST_BLITS+3
-:	rts
+:
+.ifdef M65N_SNAP
+	; test build: frame n = ST_BLITS - 1 with n & M65N_SNAP = 0 -> attic $8400000 + 32,000 k (k < 32);
+	; ST_STOP+1 = k
+	lda ST_BLITS
+	sec
+	sbc #1
+	and #M65N_SNAP
+	bne @nosnap
+	lda ST_BLITS
+	ora ST_BLITS+1
+	beq @nosnap
+	ldx snap_k
+	cpx #32
+	bcs @nosnap
+	lda state+engine::display_page
+	and #3
+	tay
+	lda #0
+	sta dj_src
+	sta dj_smb
+	sta dj_cmd
+	lda page_hi,y
+	sta dj_src+1
+	lda page_bank,y
+	sta dj_src+2
+	lda #ATTIC_MB($8400000)
+	sta dj_dmb
+	lda snap_lo,x
+	sta dj_dst
+	lda snap_mid,x
+	sta dj_dst+1
+	lda snap_hi,x
+	sta dj_dst+2
+	lda #<PAGE_BYTES
+	sta dj_cnt
+	lda #>PAGE_BYTES
+	sta dj_cnt+1
+	lda #1
+	sta dj_sstep
+	sta dj_dstep
+	jsr dma_run
+	lda #0
+	sta dj_dmb
+	inc snap_k
+	lda snap_k
+	sta ST_STOP+1
+@nosnap:
+.endif
+.ifdef M65N_STOPAT
+	; test build: stop after blit M65N_STOPAT (frame number M65N_STOPAT - 1 of awref is on screen)
+	lda ST_BLITS
+	cmp #<M65N_STOPAT
+	bne :+
+	lda ST_BLITS+1
+	cmp #>M65N_STOPAT
+	bne :+
+	lda #$5A
+	sta ST_STOP
+@stop:	bra @stop
+:
+.endif
+	rts
 .endproc
+.ifdef M65N_SNAP
+snap_k:	.byte 0
+snap_lo:
+	.repeat 64, n
+	.byte <(n * PAGE_BYTES)
+	.endrepeat
+snap_mid:
+	.repeat 64, n
+	.byte >(n * PAGE_BYTES)
+	.endrepeat
+snap_hi:
+	.repeat 64, n
+	.byte ATTIC_BANK($8400000 + n * PAGE_BYTES)
+	.endrepeat
+.endif
 .ifndef PACE_CAP
 PACE_CAP = 10			; absolute timeline: at most 200 ms are caught up
 .endif
