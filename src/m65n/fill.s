@@ -810,7 +810,17 @@ copy:	; copy polygons: block 3 follows page 0's bands (megabyte 0) during the wa
 
 ; ======================================================================== the edge walk
 .proc walk
-	ldx mode                ; the span writers of this colour mode
+	lda mode                ; the span writers of this colour mode (unless the same as last time)
+.ifdef FILLTEST
+	bit fill_test
+	bpl :+
+	ora #$80
+:
+.endif
+	cmp lastm
+	beq wset
+	sta lastm
+	ldx mode
 	lda wab_lo,x
 	sta f_jab + 1
 	lda wab_hi,x
@@ -836,7 +846,7 @@ copy:	; copy polygons: block 3 follows page 0's bands (megabyte 0) during the wa
 	sta s_juu + 2
 :
 .endif
-	lda #0                  ; multiplier: MULTB bytes 2-3 = 0 for the steps
+wset:	lda #0                  ; multiplier: MULTB bytes 2-3 = 0 for the steps
 	sta MULTB + 2
 	sta MULTB + 3
 	; c1' = (vx[n-1] + x1) << 15, c2' = (vx[0] + x1) << 15 (arithmetic, 32 bits)
@@ -1263,17 +1273,11 @@ fast:	; R = min(hrem, 200 - hy) rows
 	bcc :+
 	lda hrem
 :	sta tt                  ; R
-	; hy += R, hrem -= R (done before the loop; the loop does not need them)
+	; hy += R (before the loop). hrem needs no update: after the loop either hy = 200 (polygon done)
+	; or R was hrem (segment done)
 	clc
 	adc hy
 	sta hy
-	sec
-	lda hrem
-	sbc tt
-	sta hrem
-	lda hrem + 1
-	sbc #0
-	sta hrem + 1
 	lda #0                  ; inside 0..319: byte 3 is 0 (and stays 0)
 	sta c1 + 3
 	sta c2 + 3
@@ -1929,6 +1933,7 @@ WRITER w_c_uu, u1, u2, HN_C, TN_C, fcl, fch, cur_c, rep_c, LA_N
 
 ; exit-slot state (initialised data in the code segment: no patch at start)
 vdn:	.byte 255         ; vertex high bytes 0..vdn-1 may be non-zero (BSS is not cleared: all at first)
+lastm:	.byte $FF         ; colour mode the generic loops' writer pointers are set for
 cxs:	.byte 160          ; slot of the solid block patched with RTS (160 = none: the dummy byte)
 cur_b:	.byte 160
 cur_c:	.byte 160
