@@ -325,7 +325,8 @@ VREGS = * - vregs
 ; ---------------------------------------------------------------------------------------------------------
 ; VIC-IV: 16-colour (NCM) 20 x 25 cells of 16 x 8 pixels, 16-bit character numbers (native/video/NOTES.md;
 ; proven by exp/e3.s), four screen RAMs (one per page, char = page / 64 + row * 20 + column), colour RAM
-; cell attributes $08 (NCM) / $1F, $D021 = $10: nibble n shows palette entry $10 + n.
+; cell attributes $08 (NCM) / $1F at CRAM_ATTR ($D064/$D065 = its offset), $D021 = $10: nibble n shows
+; palette entry $10 + n.
 .proc vic_setup
 	lda $D05D
 	ora #$80		; HOTREG on while the VIC-II registers are written
@@ -351,7 +352,9 @@ VREGS = * - vregs
 	sta $D05E		; CHRCOUNT
 	lda #0
 	sta $D063
-	sta $D064		; colour RAM offset 0
+	lda #<(CRAM_ATTR - $FF80000)
+	sta $D064		; colour RAM offset of the cell attributes (layout.inc)
+	lda #>(CRAM_ATTR - $FF80000)
 	sta $D065
 	sta $D070		; palettes: all bank 0
 	lda #$10
@@ -380,8 +383,9 @@ VREGS = * - vregs
 	sta dj_dstep
 	lda #ATTIC_MB(CRAM_ATTR)
 	sta dj_dmb
-	lda #0
+	lda #<CRAM_ATTR
 	sta dj_dst
+	lda #>CRAM_ATTR
 	sta dj_dst+1
 	lda #ATTIC_BANK(CRAM_ATTR)
 	sta dj_dst+2

@@ -5,7 +5,7 @@
 ; The data loader (src/m65n/loader.s) leaves the resource image (mkblob.py format) at IMAGE in attic RAM.
 ; init_resources copies its directory into tables (offset, length, type). A part start (set_part) copies
 ;   palette resource -> PAL_COPY (bank 0, 2 KB), poly1 -> POLY1_BASE (chip RAM $10000),
-;   poly2 -> POLY2_BASE (colour RAM $FF80400); the bytecode stays in attic RAM and is read through a
+;   poly2 -> POLY2_BASE (colour RAM $FF80C00); the bytecode stays in attic RAM and is read through a
 ;   direct-mapped cache of 16 lines x 256 bytes (CACHE_BASE): line = page & 15, a miss copies the page by DMA.
 ; state+engine::polygons1 / polygons2 hold the polygon module's selectors 0 / 1 (fill.inc).
 ; load_resource (opcode $19): bitmaps -> page 0 (vid.s), sounds / music -> the sound module's pool
@@ -338,8 +338,8 @@ r_lim:	.word 0
 	sta dj_dst+1
 	lda #ATTIC_BANK(POLY2_BASE)
 	sta dj_dst+2
-	lda #>(32768 - $400)
-	ldy #<(32768 - $400)
+	lda #>($FF88000 - POLY2_BASE)
+	ldy #<($FF88000 - POLY2_BASE)
 	jsr res_copy
 :	lda #0
 	sta dj_dmb

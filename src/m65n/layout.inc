@@ -17,7 +17,9 @@ POOL_END   = $40000
 
 SCR1       = $6000		; screen RAM showing page 1 ($D061 = $60)
 SCR2       = $6400		; screen RAM showing page 2 ($D061 = $64)
-CRAM_ATTR  = $FF80000		; colour RAM: 1000 bytes of cell attributes
+; colour RAM (32 KB): its first 2 KB are also chip RAM $1F800-$1FFFF (MEGA65 / C65 memory map), i.e. the
+; last 2 KB of poly1 ($10000-$1FFFF, up to 65,230 bytes) -- nothing else may live there
+CRAM_ATTR  = $FF80800		; colour RAM: 1000 bytes of cell attributes (VIC colour RAM offset $0800)
 STAGE_BASE = $8000		; bank 0 $8000-$9FFF: palette copy, bitmap staging (never while a band is mapped)
 PAL_COPY   = $8000		;   palette resource of the part (2048 bytes)
 BMP_PLANES = $8800		;   bitmap: 4 x 320 bytes (one band of each plane)

@@ -34,8 +34,9 @@ FILL_INC = 1
 .global draw_shape
 .globalzp polygon_info, draw_page_base
 
-POLY1_BASE = $0010000		; chip RAM, poly1 of the current part (<= 65,230 bytes)
-POLY2_BASE = $FF80400		; colour RAM, poly2 (resource $11, 25,108 bytes)
+POLY1_BASE = $0010000		; chip RAM, poly1 of the current part (<= 65,230 bytes; its bytes from $F800 on
+				; are physically colour RAM $FF80000-$FF807FF: chip $1F800-$1FFFF is colour RAM)
+POLY2_BASE = $FF80C00		; colour RAM, poly2 (resource $11, 25,108 bytes; attributes at $FF80800)
 PAGE0_BASE = $0040000
 PAGE1_BASE = $0047D00
 PAGE2_BASE = $004FA00
