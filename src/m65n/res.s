@@ -337,8 +337,8 @@ r_lim:	.word 0
 	sta dj_dst+1
 	lda #ATTIC_BANK(POLY2_BASE)
 	sta dj_dst+2
-	lda #>($FF88000 - POLY2_BASE)
-	ldy #<($FF88000 - POLY2_BASE)
+	lda #>(32768 - (POLY2_BASE - CRAM_BASE))	; (colour RAM: 32 KB)
+	ldy #<(32768 - (POLY2_BASE - CRAM_BASE))
 	jsr res_copy
 :	lda #0
 	sta dj_dmb

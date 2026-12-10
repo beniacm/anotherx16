@@ -28,6 +28,7 @@ WHITELIST = [
     (0xD700, 0xD705, 'DMAgic list address / trigger'),
     (0xD711, 0xD711, 'audio DMA control'),
     (0xD720, 0xD75F, 'audio DMA channels 0-3'),
+    (0xD770, 0xD77F, 'math unit: MULTINA / MULTINB / MULTOUT (polygon module)'),
     (0xDC00, 0xDC0F, 'CIA 1 (joystick ports, interrupts off)'),
     (0xDD00, 0xDD0F, 'CIA 2 (interrupts off, VIC bank bits)'),
 ]
