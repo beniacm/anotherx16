@@ -45,13 +45,15 @@ ST_PART    = $0204		; current part
 ST_SLICES  = $0205		; 2 bytes: 20 ms slices since the start
 ST_BRK     = $0207		; $00, or $B0 after a BRK (then ST_BRKPC holds the address after it)
 ST_BRKPC   = $0208		; 2 bytes
-ST_FRAMES  = $020A		; 2 bytes: frame interrupts
+ST_FRAMES  = $020A		; 2 bytes: frames (counted with $D7FA at each frame interrupt)
 ST_MISS    = $020C		; 2 bytes: bytecode cache line loads
 ST_MAGIC   = $020E		; "N1" once the engine runs
 ST_DPAGE   = $0210		; page shown by the last flip (0..3)
 ST_STOP    = $0211		; $5A when a test build (M65N_STOPAT) stopped after its blit (+1: snapshots)
 ST_LATE    = $0213		; 2 bytes: blits whose deadline had passed when the frame was ready (overruns)
 ST_MAXLATE = $0215		; largest overrun in slices (255 = 255 or more)
+ST_FRMISS  = $0216		; 2 bytes: frames that had no frame interrupt of their own (by $D7FA)
+ST_FRZERO  = $0218		; frame interrupts that came after the next frame toggle (mod 256)
 
 ; time log of the measurement build (-D M65N_TIMELOG=1; free in normal builds): attic, 16 bytes per blit
 ; n < 8192 at TIMELOG_BASE + 16 n, cleared at the start: +0 n (2), +2 part, +3 pause slices asked (var $FF),

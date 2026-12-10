@@ -8,6 +8,7 @@
 #       -D M65N_TIMELOG=1 (measurement builds: per-blit time log in attic RAM $8400000, layout.inc)
 #       GENFLAGS="--detune F" / "--tempo F": deliberately wrong sound tables (failing controls only)
 #       M65NFILL: polygon module src/m65n/$(M65NFILL).s (default fill; fillstub draws nothing)
+#   make TARGET=m65n m65nd81         bin/m65n/ANOTHER.D81: a disk image holding only the program (as ANOTHER)
 #   make TARGET=m65n m65ncheck       static check: stock I/O and memory only (iocheck.py)
 #   make TARGET=m65n ldrtest         bin/m65n/LDRTEST.PRG (patch off) and LDRTESTP.PRG (patch on)
 #   make TARGET=m65n known DATA=dir  src/m65n/known.inc from the user's MS-DOS data files (sizes / CRC-32 only)
@@ -47,13 +48,18 @@ M65N_OBJS := $(addprefix $(M65NOBJ)/,$(addsuffix .o,$(M65N_UP) $(M65N_NAT)))
 M65N_GEN  := $(M65NINC)/cx16.inc $(M65NINC)/m65n/sndconst.inc $(M65NINC)/m65n/font_orig.inc \
              $(M65NINC)/m65n/input_tab.inc $(M65NINC)/m65n/snaplist.inc
 
-.PHONY: m65n m65ncheck ldrtest known
+.PHONY: m65n m65ncheck m65nd81 ldrtest known
 
 # criterion (i): stock registers / memory only (scripts/m65n/iocheck.py on the listings of the last build)
 m65ncheck: $(M65NBIN)/ANOTHER.PRG
 	$(PYTHON) scripts/m65n/iocheck.py $(shell find $(M65NOBJ) -name '*.lst')
 
 m65n: $(M65NBIN)/ANOTHER.PRG
+
+# the player's disk image: only our program (no game data; the player copies the MS-DOS files to the card)
+m65nd81: $(M65NBIN)/ANOTHER.D81
+$(M65NBIN)/ANOTHER.D81: $(M65NBIN)/ANOTHER.PRG scripts/m65/mkd81.py
+	$(PYTHON) scripts/m65/mkd81.py $@ "ANOTHER WORLD" AW $(M65NBIN)/ANOTHER.PRG=ANOTHER
 
 $(M65NBIN)/ANOTHER.PRG: $(M65N_OBJS) m65n.cfg scripts/m65/check_sources.py
 	$(PYTHON) scripts/m65/check_sources.py $(addprefix $(SRCDIR)/,$(addsuffix .s,$(M65N_UP)))

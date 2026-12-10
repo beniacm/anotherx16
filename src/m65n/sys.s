@@ -45,11 +45,22 @@ fp1:	.res 4
 
 slices = ST_SLICES
 
+.ifdef SND_LOG
+; sound test log in the game (test builds, -D SND_LOG=1): the sound module's 16-byte records (+0..1 slice
+; count, +2 kind, see scripts/m65/sndcheck.py) -> attic SNDLOG_BASE, 4096 at most, 64 KB cleared at the start
+SNDLOG_BASE = $8500000
+.import snd_lrec: absolute
+.export snd_log
+.segment "ZPE2" : zeropage
+slp:		.res 4		; next record
+.endif
+
 .segment "SYSBSS"
 m65_irqvec:	.res 2		; (named by the generated cx16.inc as IRQVec; unused in the native build)
 m65_irqcount:	.res 1
 acc:		.res 3		; 27 MHz ticks not yet counted as slices
 tpf:		.res 3		; ticks per frame
+fc_last:	.res 1		; $D7FA at the last frame interrupt
 flip_req:	.res 1		; 1: a flip is asked for
 flip_scr:	.res 1		; $D061 value of the flip
 flip_dl:	.res 2		; deadline (slice count)
@@ -236,6 +247,8 @@ dj_dst:	.byte 0, 0, 0
 :	sta tpf
 	stx tpf+1
 	sty tpf+2
+	lda $D7FA		; frame counter now (frames are counted from here)
+	sta fc_last
 	; raster interrupt
 	lda #RASTER
 	sta $D012
@@ -270,6 +283,33 @@ dj_dst:	.byte 0, 0, 0
 	inx
 	cpx #2
 	bne :-
+.endif
+.ifdef SND_LOG
+	lda #0
+	sta dj_dst
+	sta dj_dst+1
+	sta dj_cnt
+	sta dj_cnt+1
+	sta dj_smb
+	sta dj_src
+	lda #ATTIC_BANK(SNDLOG_BASE)
+	sta dj_dst+2
+	lda #ATTIC_MB(SNDLOG_BASE)
+	sta dj_dmb
+	lda #1
+	sta dj_sstep
+	sta dj_dstep
+	lda #3
+	sta dj_cmd
+	jsr dma_run
+	lda #<SNDLOG_BASE
+	sta slp
+	lda #>SNDLOG_BASE
+	sta slp+1
+	lda #<(SNDLOG_BASE >> 16)
+	sta slp+2
+	lda #<(SNDLOG_BASE >> 24)
+	sta slp+3
 .endif
 	lda #'N'
 	sta ST_MAGIC
@@ -524,11 +564,39 @@ scr_of_page:			; $D061 value showing page 0..3
 	and #$01
 	jeq done
 	inc m65_irqcount
+	; frames since the last interrupt from the CPU's frame counter $D7FA (FRAMECOUNT, stock cores from
+	; release 0.96: counts the VIC's frame toggles; Xemu has it): a raster interrupt that is not taken
+	; before the next raster match is merged by the VIC, the counter is not, so the slice clock keeps
+	; real time. 0 = this interrupt came after the next frame toggle (the previous one counted that
+	; frame); more than 8 = the counter was reset (hypervisor entry, freezer): one frame.
+	lda $D7FA
+	tax
+	sec
+	sbc fc_last
+	stx fc_last
+	cmp #9
+	bcc :+
+	lda #1
+:
+	tax
+	bne :+
+	inc ST_FRZERO		; (statistics: late interrupts)
+	jmp flip
+:	cpx #1
+	beq fadd
+	dex			; (statistics: frames without an interrupt of their own)
+	txa
+	clc
+	adc ST_FRMISS
+	sta ST_FRMISS
+	bcc :+
+	inc ST_FRMISS+1
+:	inx
+fadd:	; X frames: per frame ST_FRAMES += 1 and acc += ticks per frame
 	inc ST_FRAMES
 	bne :+
 	inc ST_FRAMES+1
-:	; slice clock
-	clc
+:	clc
 	lda acc
 	adc tpf
 	sta acc
@@ -538,6 +606,8 @@ scr_of_page:			; $D061 value showing page 0..3
 	lda acc+2
 	adc tpf+2
 	sta acc+2
+	dex
+	bne fadd
 slice:	sec
 	lda acc
 	sbc #<SLICE_TICKS
@@ -619,6 +689,39 @@ done:	plz
 .endproc
 
 nmi:	rti			; RESTORE: ignored
+
+.ifdef SND_LOG
+; append snd_lrec (+0..1 := slice count) at slp (interrupt or SEI); X kept (callers keep Y), Z = 0 after
+.proc snd_log
+	lda slp+2
+	cmp #<((SNDLOG_BASE + $10000) >> 16)
+	bcs full
+	lda slices
+	sta snd_lrec
+	lda slices+1
+	sta snd_lrec+1
+	phx
+	ldx #0
+:	txa
+	taz
+	lda snd_lrec,x
+	.byte $EA, $92, slp	; sta [slp],z
+	inx
+	cpx #16
+	bne :-
+	ldz #0
+	plx
+	clc
+	lda slp
+	adc #16
+	sta slp
+	bcc full
+	inc slp+1
+	bne full
+	inc slp+2
+full:	rts
+.endproc
+.endif
 
 ; WAI of the X16 code: wait until the next frame interrupt has been served (keeps A, X, Y)
 .proc m65_wait_int
