@@ -128,7 +128,7 @@ class Music:
             self.order += 1
             if self.order >= self.num_order:
                 self.events.append((t, 'music_end'))
-                self.mod = None
+                self.mod = None     # raw's SfxPlayer: at the end all channels stop
 
 
 class VM:
@@ -308,13 +308,13 @@ class VM:
 
 def render(vm, data, path, rate):
     """Mix sound effects and music (4 shared channels, as in the original: the last start on a channel
-    wins) into a 16-bit mono WAV. Samples: 8-byte header (length / 2, loop length / 2, big endian),
+    wins) into a 16-bit stereo WAV (channels 0 + 3 left, 1 + 2 right, each side x 2). Samples: 8-byte header (length / 2, loop length / 2, big endian),
     signed 8-bit data; volume 0..63; the channel steps through the sample at f / rate."""
-    ev = sorted([e for e in vm.events if e[1] == 'sfx'] + [e for e in vm.music.events if e[1] in ('mnote', 'mstop', 'mvol')],
+    ev = sorted([e for e in vm.events if e[1] == 'sfx'] + [e for e in vm.music.events if e[1] in ('mnote', 'mstop', 'mvol', 'music_end')],
                 key=lambda e: e[0])
     end_t = max([e[0] for e in ev] + [vm.t]) + 2000
     n = int(end_t * rate / 1000)
-    out = [0] * n
+    out = [0] * (2 * n)
     ch = [None] * 4
     cache = {}
 
@@ -348,6 +348,8 @@ def render(vm, data, path, rate):
                 ch[c] = [body, ln, lp, 0.0, SFX_HZ[fr] / rate, vol]
             elif e[1] == 'mstop':
                 ch[e[2]] = None
+            elif e[1] == 'music_end':
+                ch = [None] * 4
             elif e[1] == 'mvol':
                 if ch[e[2]] is not None:
                     ch[e[2]][5] = e[3]
@@ -358,6 +360,7 @@ def render(vm, data, path, rate):
                 body, ln, lp = smp(rn)
                 ch[c] = [body, ln, lp, 0.0, hz / rate, vol]
         s = 0
+        sl = sr = 0
         for c in range(4):
             k = ch[c]
             if k is None:
@@ -374,14 +377,19 @@ def render(vm, data, path, rate):
             if ip >= len(body):
                 ch[c] = None
                 continue
-            s += body[ip] * vol
+            v = body[ip] * vol
+            if c in (0, 3):
+                sl += v
+            else:
+                sr += v
             k[3] += inc
-        out[i] = max(-32768, min(32767, s * 2))
+        out[2 * i] = max(-32768, min(32767, sl * 2))
+        out[2 * i + 1] = max(-32768, min(32767, sr * 2))
     if missing:
         print('render: resources without data (skipped):', sorted(missing))
     w = wave.open(path, 'wb')
-    w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
-    w.writeframes(struct.pack('<%dh' % n, *out))
+    w.setnchannels(2); w.setsampwidth(2); w.setframerate(rate)
+    w.writeframes(struct.pack('<%dh' % (2 * n), *out))
     w.close()
 
 

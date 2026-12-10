@@ -39,10 +39,21 @@ ifeq ($(TARGET),m65)
   OUT     := $(BIN)/ANOTHER.PRG
   GENINC  := $(BIN)/inc
   ASMINC  ?= $(dir $(shell $(CL65) --print-target-path))asminc
+  # sound: M65AUDIO=new (default: src/m65/audio65.s, effects + music, PCM rate register M65PCMRATE)
+  # or M65AUDIO=upstream (src/sample.s, effects only, as the X16 build)
+  M65AUDIO   ?= new
+  M65PCMRATE ?= 41
+  ifeq ($(M65AUDIO),upstream)
+    AUDIOSRC := sample.s
+    AUDIOFLAGS :=
+  else
+    AUDIOSRC := m65/audio65.s
+    AUDIOFLAGS := -D M65_MIXER=1
+  endif
   SRC     := main.s bank.s engine.s input.s irq.s opcodes.s polygon.s resource.s \
-             sample.s tasks.s text.s vera.s \
+             $(AUDIOSRC) tasks.s text.s vera.s \
              m65/boot.s m65/shim.s m65/files.s m65/input65.s m65/irq65.s m65/pace.s
-  ASFLAGS := --cpu 65c02 -t cx16 -I $(GENINC) -I $(INC)/m65 -I $(INC) -I $(SRCDIR) -g -D TARGET_M65=1 $(M65FLAGS)
+  ASFLAGS := --cpu 65c02 -t cx16 -I $(GENINC) -I $(INC)/m65 -I $(INC) -I $(SRCDIR) -g -D TARGET_M65=1 $(AUDIOFLAGS) $(M65FLAGS)
   LDFLAGS := -C m65.cfg -m $(BIN)/another-m65.map -Ln $(BIN)/another-m65.sym
   LIBS    :=
 endif
@@ -56,7 +67,7 @@ OBJS   := $(addprefix $(OBJDIR)/,$(SRC:.s=.o))
 all: $(OUT)
 
 ifeq ($(TARGET),m65)
-$(OUT): $(GENINC)/cx16.inc $(OBJS) m65.cfg
+$(OUT): $(GENINC)/cx16.inc $(GENINC)/m65/audio_consts.inc $(OBJS) m65.cfg
 	$(PYTHON) scripts/m65/check_sources.py $(SRCS)
 	$(LD) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
 
@@ -64,7 +75,11 @@ $(GENINC)/cx16.inc: scripts/m65/gen_cx16_inc.py
 	mkdir -p $(GENINC)
 	$(PYTHON) scripts/m65/gen_cx16_inc.py $(ASMINC) $@
 
-$(OBJS): $(GENINC)/cx16.inc
+$(GENINC)/m65/audio_consts.inc: scripts/m65/gen_audio_inc.py
+	mkdir -p $(GENINC)/m65
+	$(PYTHON) scripts/m65/gen_audio_inc.py $(M65PCMRATE) $@
+
+$(OBJS): $(GENINC)/cx16.inc $(GENINC)/m65/audio_consts.inc
 
 # ANOTHER.M65 from the game's original MS-DOS files (DATA=dir with MEMLIST.BIN, BANK01..BANK0D), written to
 # BLOBOUT=<path> -- outside this repository: the game's data never goes into it.

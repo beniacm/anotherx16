@@ -33,7 +33,8 @@
 .import __M65BSS_RUN__, __M65BSS_SIZE__
 .export m65_exit, m65_saved_xctl
 
-TURBO54 = $D7E2			; K325T core: bit 0 = CPU at 54 MHz (reads $52 / $53)
+TURBO54 = $D7E2
+VX_TURBO = IO_PAGE + $4B		; extension: bit 0 = turbo access mode (VERSION >= 3; not yet on the board)			; K325T core: bit 0 = CPU at 54 MHz (reads $52 / $53)
 FILE_BASE = $2001 - 2		; RAM address of file offset 0 after BASIC 65 loaded the file
 
 FP = $02			; 4-byte zero-page pointer for 32-bit accesses (X16 r0/r1, free here)
@@ -438,6 +439,14 @@ vcnt:		.word 0
 :	jsr m65_key_pending	; drop keys typed before the start (RUN, RETURN)
 	bne :-
 	jsr vera_init
+.ifdef M65_VERA_TURBO		; (option, default off: the extension's turbo access mode, VERSION >= 3)
+	lda VX_VERSION
+	cmp #3
+	bcc :+
+	lda #$01
+	tsb VX_TURBO
+:
+.endif
 	lda VX_CTRL
 	and #<~VX_PIC_MASK
 	ora #VX_PIC_VERA
@@ -554,6 +563,14 @@ FXCTRL = IO_PAGE + $29		; DCSEL 2: FX_CTRL
 	stz VERA::IRQ_EN
 	lda #$80
 	sta VERA::PCM::CTRL	; PCM FIFO reset, volume 0
+.ifdef M65_VERA_TURBO
+	lda VX_VERSION
+	cmp #3
+	bcc :+
+	lda #$01
+	trb VX_TURBO		; turbo access mode off again
+:
+.endif
 	lda #$7F
 	sta CIA1_ICR
 	stz CIA1_CRA

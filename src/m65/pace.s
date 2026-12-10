@@ -30,6 +30,11 @@
 
 .export m65_blit, m65_slices, m65_pace_init
 .import update_audio, m65_irqcount
+.ifdef M65_MIXER
+.ifdef M65_TIMELOG
+.import m65_mixt, m65_mixn
+.endif
+.endif
 .ifdef M65_TIMELOG
 .export m65_tl_push, m65_tl_pop, m65_tl_opcode
 .import opcode_execute
@@ -158,6 +163,9 @@ after:	sec
 
 ; the sound mixer while waiting
 .proc feed
+.ifdef M65_MIXER
+	rts			; (the sound is mixed in the slice interrupt)
+.endif
 .ifdef M65_TIMELOG
 	lda #5
 	jsr m65_tl_push
@@ -443,6 +451,28 @@ go:	txa
 	inz
 	lda tl_n+1
 	.byte $EA, $92, TLP
+.ifdef M65_MIXER
+	; category 5 = the interrupt mixer: its own time (also contained in the category it interrupted)
+	sei
+	lda m65_mixt
+	sta acc_t+15
+	lda m65_mixt+1
+	sta acc_t+16
+	lda m65_mixt+2
+	sta acc_t+17
+	lda m65_mixn
+	sta acc_n+10
+	lda m65_mixn+1
+	sta acc_n+11
+	stz m65_mixt
+	stz m65_mixt+1
+	stz m65_mixt+2
+	stz m65_mixn
+	stz m65_mixn+1
+	cli
+	stz acc_s+10
+	stz acc_s+11
+.endif
 	; categories
 	ldx #0			; category
 cat:	txa

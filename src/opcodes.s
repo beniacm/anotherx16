@@ -799,6 +799,21 @@
     freq = work+2
     volume = work+3
     channel = work+4
+.ifdef M65_MIXER
+    ; MEGA65 build: the mixer of src/m65/audio65.s takes the full volume (0..63) and the channel
+    .import m65_play_sound, m65_snd_ch
+    jsr read_script_word
+    stx num
+    jsr read_script_word
+    sta freq
+    stx volume
+    read_script_byte
+    sta m65_snd_ch
+    lda num
+    ldx freq
+    ldy volume
+    jmp m65_play_sound
+.else
 
     jsr read_script_word
     sta num+1
@@ -828,6 +843,7 @@
     jsr play_sample
 
     rts
+.endif
 .endproc
 
 ; ---------------------------------------------------------------
@@ -866,8 +882,21 @@
     ; ;sta state+engine::music_position
 
     ; todo: music, temporary until implementation:
+.ifdef M65_MIXER
+    ; MEGA65 build: the music player of src/m65/audio65.s (an addition over the X16 build)
+    .import m65_music, mres, mdel
+    jsr read_script_word
+    sta mres+1
+    stx mres
+    jsr read_script_word
+    sta mdel+1
+    stx mdel
+    read_script_byte
+    jmp m65_music
+.else
     jsr read_script_word
     jsr read_script_word
     read_script_byte
     rts
+.endif
 .endproc
