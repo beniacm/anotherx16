@@ -33,8 +33,8 @@
 .import __M65BSS_RUN__, __M65BSS_SIZE__
 .export m65_exit, m65_saved_xctl
 
-TURBO54 = $D7E2
-VX_TURBO = IO_PAGE + $4B		; extension: bit 0 = turbo access mode (VERSION >= 3; not yet on the board)			; K325T core: bit 0 = CPU at 54 MHz (reads $52 / $53)
+TURBO54 = $D7E2			; K325T core: bit 0 = CPU at 54 MHz (reads $52 / $53)
+VX_TURBO = IO_PAGE + $4B		; extension: bit 0 = turbo access mode (cores with VERSION >= 3)
 FILE_BASE = $2001 - 2		; RAM address of file offset 0 after BASIC 65 loaded the file
 
 FP = $02			; 4-byte zero-page pointer for 32-bit accesses (X16 r0/r1, free here)
