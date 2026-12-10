@@ -133,7 +133,6 @@ wb:	.res 2            ; data window: data offset (in the resource) of CPU $6000,
 bpg:	.res 2            ; data base in 256-byte units within its megabyte, minus $60
 mbflag:	.res 1            ; $80: data in colour RAM (low-half megabyte $FF)
 cpymode: .res 1           ; $80: block 3 follows the bands of page 0 (copy polygons)
-vdn:	.res 1            ; vertex high bytes 0..vdn-1 may be non-zero (zoomed polygon before)
 tpg:	.res 2            ; (target page >> 8) - $80: MAP offset of band 0 for block 4
 pg0:	.res 1            ; $80: target is page 0
 zoom4:	.res 3
@@ -150,7 +149,6 @@ vleft:	.res 1
 ii:	.res 1
 jj:	.res 1
 dyl:	.res 2            ; left / right dy, dx of the current segment pair
-dyr:	.res 2
 dxl:	.res 2
 dxr:	.res 2
 fastok:	.res 1
@@ -818,10 +816,30 @@ seg:	lda vleft
 	rts                     ; polygon done
 :	sbc #2
 	sta vleft
-	; left step: v[jj+1] -> v[jj]
+	; right edge v[ii-1] -> v[ii]: dy = the row count (hrem), dx
+	ldy ii
+	ldx ii
+	dex
+	inc ii
+	sec
+	lda vyl,y
+	sbc vyl,x
+	sta hrem
+	lda vyh,y
+	sbc vyh,x
+	sta hrem + 1
+	sec
+	lda vxl,y
+	sbc vxl,x
+	sta dxr
+	lda vxh,y
+	sbc vxh,x
+	sta dxr + 1
+	; left edge v[jj+1] -> v[jj]: dy, dx (-> MULTA, sign-extended)
 	ldy jj
 	ldx jj
 	inx
+	dec jj
 	sec
 	lda vyl,y
 	sbc vyl,x
@@ -832,12 +850,12 @@ seg:	lda vleft
 	sec
 	lda vxl,y
 	sbc vxl,x
-	sta dxl
 	sta MULTA
+	sta dxl
 	lda vxh,y
 	sbc vxh,x
-	sta dxl + 1
 	sta MULTA + 1
+	sta dxl + 1
 	and #$80
 	beq :+
 	lda #$FF
@@ -852,64 +870,62 @@ seg:	lda vleft
 	sta MULTB + 1
 	bra lmul
 lbig:	lda dyl
-	ldx dyl + 1
 	jsr qbig
-lmul:	lda MULTO
+lmul:	lda MULTO               ; left step -> s1 and the inline loop's immediates
 	sta s1
+	sta g_a0 + 1
 	lda MULTO + 1
 	sta s1 + 1
+	sta g_a1 + 1
 	lda MULTO + 2
 	sta s1 + 2
+	sta g_a2 + 1
 	lda MULTO + 3
 	sta s1 + 3
-	; right step: v[ii-1] -> v[ii]
-	ldy ii
-	ldx ii
-	dex
-	sec
-	lda vyl,y
-	sbc vyl,x
-	sta dyr
-	sta hrem
-	lda vyh,y
-	sbc vyh,x
-	sta dyr + 1
-	sta hrem + 1
-	sec
-	lda vxl,y
-	sbc vxl,x
-	sta dxr
+	; right step: the same q when both dy are equal (the fast loop needs that anyway)
+	ldx #0
+	lda dxr
 	sta MULTA
-	lda vxh,y
-	sbc vxh,x
-	sta dxr + 1
+	lda dxr + 1
 	sta MULTA + 1
 	and #$80
 	beq :+
 	lda #$FF
 :	sta MULTA + 2
 	sta MULTA + 3
-	ldx dyr + 1
+	lda dyl
+	cmp hrem
+	bne rq
+	lda dyl + 1
+	cmp hrem + 1
+	bne rq
+	ldx #$80                ; equal dy: candidate for the fast loop
+	bra rmul
+rq:	lda hrem + 1
 	bne rbig
-	ldx dyr
-	lda q2l,x
+	ldy hrem
+	lda q2l,y
 	sta MULTB
-	lda q2h,x
+	lda q2h,y
 	sta MULTB + 1
 	bra rmul
-rbig:	lda dyr
-	ldx dyr + 1
+rbig:	phx
+	lda hrem
+	ldx hrem + 1
 	jsr qbig
-rmul:	lda MULTO
+	plx
+rmul:	stx fastok
+	lda MULTO
 	sta s2
+	sta g_b0 + 1
 	lda MULTO + 1
 	sta s2 + 1
+	sta g_b1 + 1
 	lda MULTO + 2
 	sta s2 + 2
+	sta g_b2 + 1
 	lda MULTO + 3
 	sta s2 + 3
-	inc ii
-	dec jj
 	; fractions: left $7FFF, right $8000 (c' form: $3FFF / $4000 below the x bit)
 	lda #$FF
 	sta c1
@@ -917,47 +933,52 @@ rmul:	lda MULTO
 	and #$80
 	ora #$3F
 	sta c1 + 1
+.ifdef CTRL_RFRAC                  ; failing control: right fraction $7FFF (must give differences)
+	lda #$FF
+	sta c2
+	lda c2 + 1
+	and #$80
+	ora #$3F
+	sta c2 + 1
+.else
 	lda #$00
 	sta c2
 	lda c2 + 1
 	and #$80
 	ora #$40
 	sta c2 + 1
+.endif
 	lda hrem
 	ora hrem + 1
 	bne rows
 	jsr adv                 ; dy = 0: no row, x jumps
 	jmp seg
-rows:	; ---- fast-loop test: left dy = right dy; x0 and x0 + dx inside 0..319 for both edges
+rows:	; ---- fast-loop test (equal dy): x0 and x0 + dx inside 0..319 for both edges; order bound
+	bit fastok
+	jpl nofast
 	lda #0
 	sta fastok
-	lda dyl
-	cmp dyr
-	jne nofast
-	lda dyl + 1
-	cmp dyr + 1
-	jne nofast
-	lda c1 + 1              ; xa0 = x16(c1)
+	lda c1 + 3              ; xa0 in 0..319: byte 3 = 0, byte 2 < 160
+	bne nofast
+	lda c1 + 2
+	cmp #160
+	bcs nofast
+	lda c1 + 1              ; xa0 -> tt
 	asl
 	lda c1 + 2
 	rol
 	sta tt
-	lda c1 + 3
+	lda #0
 	rol
 	sta tt + 1
-	lda tt                  ; < 320 (unsigned)?
-	cmp #<320
-	lda tt + 1
-	sbc #>320
-	bcs nofast
 	clc                     ; xa0 + dxl < 320 (unsigned)?
 	lda tt
 	adc dxl
 	tax
 	lda tt + 1
 	adc dxl + 1
-	cpx #<320
 	tay
+	cpx #<320
 	sbc #>320
 	bcs nofast
 	bit dxl + 1             ; largest left x: xa0 + dxl if dxl >= 0, else xa0
@@ -968,27 +989,27 @@ rows:	; ---- fast-loop test: left dy = right dy; x0 and x0 + dx inside 0..319 fo
 	sta lmx
 	lda tt + 1
 	sta lmx + 1
-	lda c2 + 1              ; xb0 = x16(c2)
+	lda c2 + 3              ; the same for the right edge
+	bne nofast
+	lda c2 + 2
+	cmp #160
+	bcs nofast
+	lda c2 + 1
 	asl
 	lda c2 + 2
 	rol
 	sta tt
-	lda c2 + 3
+	lda #0
 	rol
 	sta tt + 1
-	lda tt
-	cmp #<320
-	lda tt + 1
-	sbc #>320
-	bcs nofast
 	clc
 	lda tt
 	adc dxr
 	tax
 	lda tt + 1
 	adc dxr + 1
-	cpx #<320
 	tay
+	cpx #<320
 	sbc #>320
 	bcs nofast
 	bit dxr + 1             ; smallest right x: xb0 + dxr if dxr < 0, else xb0
@@ -1142,19 +1163,7 @@ fband:	phz
 	ldx #0
 	bra fnext
 
-sfast:	; ---- solid, every row inside 0..319 and ordered: the writer inline
-	lda s1
-	sta g_a0 + 1
-	lda s1 + 1
-	sta g_a1 + 1
-	lda s1 + 2
-	sta g_a2 + 1
-	lda s2
-	sta g_b0 + 1
-	lda s2 + 1
-	sta g_b1 + 1
-	lda s2 + 2
-	sta g_b2 + 1
+sfast:	; ---- solid, every row inside 0..319 and ordered: the writer inline (steps set up in seg)
 	ldz a:tt
 sfl:
 	SOLROW c1, c2
@@ -1709,6 +1718,7 @@ WRITER w_c_uu, u1, u2, HN_C, TN_C, fcl, fch, cur_c, rep_c, LA_N
 .ifdef FILLTEST
 sflorg:	.byte $A4, c2 + 2, $24  ; first bytes of the inline solid writer (ldy c2+2 / bit ...)
 .endif
+vdn:	.byte 255         ; vertex high bytes 0..vdn-1 may be non-zero (BSS is not cleared: all at first)
 cxs:	.byte 160          ; slot of the solid block patched with RTS (160 = none: the dummy byte)
 cur_b:	.byte 160
 cur_c:	.byte 160
