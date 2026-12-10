@@ -34,12 +34,14 @@ def read(path):
             cs, t0, t1, t2, cn, pad = struct.unpack('<HBBBHB', e[8 + 8 * c:16 + 8 * c])
             if c == 5:
                 under = pad
+            if c == 8:
+                mark = pad
             t = t0 | t1 << 8 | t2 << 16
             if t & 0x800000:
                 t -= 1 << 24
             cats.append(((cs * SLICE_TICKS + t) * TICK_US / 1000, cn))
         out.append(dict(k=k, t_ms=(s * SLICE_TICKS + (20415 - ta)) * TICK_US / 1000, req=req, part=part,
-                        cats=cats, under=under))
+                        cats=cats, under=under, mark=mark))
     return out
 
 

@@ -453,6 +453,7 @@ go:	txa
 	.byte $EA, $92, TLP
 .ifdef M65_MIXER
 	; category 5 = the interrupt mixer: its own time (also contained in the category it interrupted)
+	ldz #0			; (Z was used as the index of the header bytes above: STZ stores Z)
 	sei
 	lda m65_mixt
 	sta acc_t+15
@@ -518,6 +519,9 @@ cat:	txa
 	cpx #5
 	bne :+
 	lda tl_under		; category 5 (mixer): PCM FIFO underruns seen in this frame
+:	cpx #8
+	bne :+
+	lda engine_vars + $F4	; category 8 (wait): the music mark variable $F4 (low byte) at this blit
 :	.byte $EA, $92, TLP
 	inx
 	cpx #NCAT

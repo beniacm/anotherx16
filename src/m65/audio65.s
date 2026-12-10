@@ -41,6 +41,7 @@ NCH = 4
 P  = $18			; 4-byte pointer used by the mixer (interrupt) (X16 r11 / r12: unused by the game)
 M  = $1C			; 4-byte pointer used by the sequencer (interrupt)
 Q  = $06			; 4-byte pointer used in the main program (X16 r2 / r3)
+FR = $0C			; 2-byte position fraction of the channel being mixed (X16 r5, interrupt)
 RT = $0A			; 2-byte pointer into the resource table (X16 r4)
 BANK1_PHYS = BANKRAM_PHYS + $2000	; resource pointers count from the start of RAM bank 1
 
@@ -52,10 +53,8 @@ m65_snd_ch:	.res 1		; channel argument of m65_play_sound
 mres:		.res 2		; arguments of m65_music
 mdel:		.res 2
 ch_on:		.res NCH
-ch_pf0:		.res NCH	; position, fraction (16 bits)
+ch_pf0:		.res NCH	; position, fraction (16 bits); the integer part is in ch_c
 ch_pf1:		.res NCH
-ch_pi0:		.res NCH	; position, integer (16 bits)
-ch_pi1:		.res NCH
 ch_sf0:		.res NCH	; step, 8.16
 ch_sf1:		.res NCH
 ch_si:		.res NCH
@@ -67,8 +66,14 @@ ch_e1:		.res NCH
 ch_l0:		.res NCH	; loop length (0: none)
 ch_l1:		.res NCH
 ch_vol:		.res NCH
-acc_l:		.res 2
-acc_r:		.res 2
+ch_c0:		.res NCH	; current sample address (chip RAM, 24 bits) = base + integer position
+ch_c1:		.res NCH
+ch_c2:		.res NCH
+ch_x0:		.res NCH	; end address = base + length (+ loop length)
+ch_x1:		.res NCH
+ch_x2:		.res NCH
+chunk:		.res 1		; frames in this chunk (1..CHUNK)
+mixc:		.res 1		; channel being mixed
 tick_frac:	.res 1
 nframes:	.res 2
 ; music
@@ -97,9 +102,13 @@ n1:		.res 2
 n2:		.res 2
 newvol:		.res 1
 
-.segment "M65AUDIOTAB"		; $F000-$F7FF: per channel 256 x 16-bit volume products (low, high)
-vt_lo:		.res 256 * NCH
+.segment "M65AUDIOTAB"		; $F000-$FBFF, page aligned
+vt_lo:		.res 256 * NCH	; per channel 256 x 16-bit volume products (low, high)
 vt_hi:		.res 256 * NCH
+BUF_LL:		.res 256	; chunk accumulators: left low / high, right low / high
+BUF_LH:		.res 256
+BUF_RL:		.res 256
+BUF_RH:		.res 256
 
 .segment "RODATA"
 sfx_step:	.faraddr M65_SFX_STEP_TABLE
@@ -498,10 +507,26 @@ hdr_loop:	.res 2
 	sta ch_l0,x
 	lda hdr_loop+1
 	sta ch_l1,x
+	jmp begin_channel
+.endproc
+
+; channel X: position 0 of its sample: current := base, end := base + length (+ loop), fraction 0
+.proc begin_channel
 	stz ch_pf0,x
 	stz ch_pf1,x
-	stz ch_pi0,x
-	stz ch_pi1,x
+	lda ch_b0,x
+	sta ch_c0,x
+	clc
+	adc ch_e0,x
+	sta ch_x0,x
+	lda ch_b1,x
+	sta ch_c1,x
+	adc ch_e1,x
+	sta ch_x1,x
+	lda ch_b2,x
+	sta ch_c2,x
+	adc #0
+	sta ch_x2,x
 	rts
 .endproc
 
@@ -570,70 +595,12 @@ hi2:	sta vt_hi,y
 	rts
 .endproc
 
-; one channel of one output frame
-.macro MIXCH c, acc
-.scope
-	lda ch_on+c
-	jeq done
-	clc
-	lda ch_b0+c
-	adc ch_pi0+c
-	sta P
-	lda ch_b1+c
-	adc ch_pi1+c
-	sta P+1
-	lda ch_b2+c
-	adc #0
-	sta P+2
-	.byte $EA, $B2, P	; lda [P],z (Z = 0)
-	tax
-	clc
-	lda vt_lo + 256 * c,x
-	adc acc
-	sta acc
-	lda vt_hi + 256 * c,x
-	adc acc+1
-	sta acc+1
-	; position += step
-	clc
-	lda ch_pf0+c
-	adc ch_sf0+c
-	sta ch_pf0+c
-	lda ch_pf1+c
-	adc ch_sf1+c
-	sta ch_pf1+c
-	lda ch_pi0+c
-	adc ch_si+c
-	sta ch_pi0+c
-	bcc :+
-	inc ch_pi1+c
-:	; at the end: loop back by the loop length, or stop
-	lda ch_pi1+c
-	cmp ch_e1+c
-	bcc done
-	bne over
-	lda ch_pi0+c
-	cmp ch_e0+c
-	bcc done
-over:	lda ch_l0+c
-	ora ch_l1+c
-	bne loop
-	stz ch_on+c
-	bra done
-loop:	sec
-	lda ch_pi0+c
-	sbc ch_l0+c
-	sta ch_pi0+c
-	lda ch_pi1+c
-	sbc ch_l1+c
-	sta ch_pi1+c
-done:
-.endscope
-.endmacro
 
 ; --------------------------------------------------------------------------------------------
 ; interrupt part: one slice of output frames (called from the slice interrupt, Z = 0)
 ; --------------------------------------------------------------------------------------------
+CHUNK = 192
+
 .proc m65_audio_tick
 	lda pcm_ready
 	bne :+
@@ -652,20 +619,24 @@ done:
 	; FIFO low (below 1/4): one eighth more
 	lda VERA::IRQ_FLAGS
 	and #VERA::AUDIO_LOW
-	beq frame
+	beq next
 	clc
 	lda nframes
 	adc #<(M65_PCM_HZ / 50 / 8)
 	sta nframes
-	bcc frame
+	bcc next
 	inc nframes+1
-frame:
-	; the module row due?
+next:
+	lda nframes
+	ora nframes+1
+	bne :+
+	rts
+:	; a module row due now?
 	lda mu_on
-	beq mix
+	beq size
 	lda mu_rem+1
 	ora mu_rem+2
-	bne :+
+	bne size
 	jsr do_row
 	clc
 	lda mu_rem
@@ -677,50 +648,197 @@ frame:
 	lda mu_rem+2
 	adc mu_spr+2
 	sta mu_rem+2
-:	lda mu_rem+1		; one frame less
+size:	; chunk := min(nframes, CHUNK, frames to the next row)
+	lda nframes+1
 	bne :+
-	dec mu_rem+2
-:	dec mu_rem+1
-mix:
-	stz acc_l
-	stz acc_l+1
-	stz acc_r
-	stz acc_r+1
-	MIXCH 0, acc_l
-	MIXCH 1, acc_r
-	MIXCH 2, acc_r
-	MIXCH 3, acc_l
+	lda nframes
+	cmp #CHUNK
+	bcc :++
+:	lda #CHUNK
+:	sta chunk
+	lda mu_on
+	beq clear
+	lda mu_rem+2
+	bne clear
+	lda mu_rem+1
+	beq clear		; (cannot be: a row was just done)
+	cmp chunk
+	bcs clear
+	sta chunk
+clear:	ldx chunk
+	dex
+:	stz BUF_LL,x		; (Z = 0)
+	stz BUF_LH,x
+	stz BUF_RL,x
+	stz BUF_RH,x
+	dex
+	cpx #$FF
+	bne :-
+	ldx #0
+chan:	lda ch_on,x
+	beq :+
+	jsr mix_channel
+:	inx
+	cpx #NCH
+	bne chan
+	; out to the FIFO
+	ldy #0
+out:
 .ifdef M65_MONO
 	clc
-	lda acc_l
-	adc acc_r
+	lda BUF_LL,y
+	adc BUF_RL,y
 	sta VERA::PCM::DATA
-	lda acc_l+1
-	adc acc_r+1
+	lda BUF_LH,y
+	adc BUF_RH,y
 	sta VERA::PCM::DATA
 .else
-	asl acc_l		; x 2: each side carries two channels
-	rol acc_l+1
-	asl acc_r
-	rol acc_r+1
-	lda acc_l
+	lda BUF_LL,y		; x 2: each side carries two channels
+	asl
 	sta VERA::PCM::DATA
-	lda acc_l+1
+	lda BUF_LH,y
+	rol
 	sta VERA::PCM::DATA
-	lda acc_r
+	lda BUF_RL,y
+	asl
 	sta VERA::PCM::DATA
-	lda acc_r+1
+	lda BUF_RH,y
+	rol
 	sta VERA::PCM::DATA
 .endif
+	iny
+	cpy chunk
+	bne out
+	; nframes -= chunk; row counter -= chunk
+	sec
 	lda nframes
-	bne :+
+	sbc chunk
+	sta nframes
+	bcs :+
 	dec nframes+1
-:	dec nframes
-	lda nframes
-	ora nframes+1
-	jne frame
-	rts
+:	lda mu_on
+	beq :+
+	sec
+	lda mu_rem+1
+	sbc chunk
+	sta mu_rem+1
+	bcs :+
+	dec mu_rem+2
+:	jmp next
 .endproc
+
+; channel X over this chunk: buffer side by the channel (0, 3 left; 1, 2 right); keeps X; Z = 0 after
+.proc mix_channel
+	stx mixc
+	; self-modified operands: volume table page, buffer pages, step, end page
+	txa
+	clc
+	adc #>vt_lo
+	sta m_vlo+2
+	txa
+	clc
+	adc #>vt_hi
+	sta m_vhi+2
+	lda side_lo,x
+	sta m_al+2
+	sta m_sl+2
+	lda side_hi,x
+	sta m_ah+2
+	sta m_sh+2
+	lda ch_sf0,x
+	sta m_s0+1
+	lda ch_sf1,x
+	sta m_s1+1
+	lda ch_si,x
+	sta m_si+1
+	lda ch_x1,x
+	sta m_ep+1
+	; P = current address with its low byte in Z
+	stz P
+	lda ch_c1,x
+	sta P+1
+	lda ch_c2,x
+	sta P+2
+	lda ch_pf0,x
+	sta FR
+	lda ch_pf1,x
+	sta FR+1
+	lda ch_c0,x
+	taz
+	ldy #0
+loop:	.byte $EA, $B2, P	; lda [P],z: the sample
+	tax
+	clc
+m_vlo:	lda vt_lo,x
+m_al:	adc BUF_LL,y
+m_sl:	sta BUF_LL,y
+m_vhi:	lda vt_hi,x
+m_ah:	adc BUF_LH,y
+m_sh:	sta BUF_LH,y
+	clc			; position += step (fraction in FR, integer in Z / P)
+	lda FR
+m_s0:	adc #0
+	sta FR
+	lda FR+1
+m_s1:	adc #0
+	sta FR+1
+	tza
+m_si:	adc #0
+	taz
+	bcc :+
+	inc P+1
+	bne :+
+	inc P+2
+:	lda P+1			; the end can only be in the end address's page
+m_ep:	cmp #0
+	beq check
+cont:	iny
+	cpy chunk
+	bne loop
+store:	ldx mixc
+	tza
+	sta ch_c0,x
+	lda P+1
+	sta ch_c1,x
+	lda P+2
+	sta ch_c2,x
+	lda FR
+	sta ch_pf0,x
+	lda FR+1
+	sta ch_pf1,x
+	ldz #0
+	rts
+check:	; full compare: (P+2, P+1, Z) >= end?
+	ldx mixc
+	lda P+2
+	cmp ch_x2,x
+	bcc cont
+	bne at_end
+	tza
+	cmp ch_x0,x
+	bcc cont
+at_end:	lda ch_l0,x
+	ora ch_l1,x
+	beq off
+	; loop: address -= loop length
+	sec
+	tza
+	sbc ch_l0,x
+	taz
+	lda P+1
+	sbc ch_l1,x
+	sta P+1
+	lda P+2
+	sbc #0
+	sta P+2
+	bra cont
+off:	lda #0			; (Z <> 0 here: no STZ)
+	sta ch_on,x
+	bra store
+.endproc
+
+side_lo:	.byte >BUF_LL, >BUF_RL, >BUF_RL, >BUF_LL
+side_hi:	.byte >BUF_LH, >BUF_RH, >BUF_RH, >BUF_LH
 
 
 ; one module row (interrupt)
@@ -899,10 +1017,7 @@ vkeep:	lda newvol
 	sta ch_l0,x
 	lda in_l1,y
 	sta ch_l1,x
-	stz ch_pf0,x
-	stz ch_pf1,x
-	stz ch_pi0,x
-	stz ch_pi1,x
+	jsr begin_channel
 	jsr note_step
 	lda #1
 	sta ch_on,x

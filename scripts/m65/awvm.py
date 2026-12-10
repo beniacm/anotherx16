@@ -22,6 +22,7 @@ PAULA = 7159092          # Amiga NTSC clock used by the reimplementations (perio
 ROW_DIV = 7159092        # rawgl: row ms = delay * 60 * 1000 / 7159092 (raw 2004: delay * 60 / 7050)
 SLICE_MS = 20            # one pause slice = 1/50 s
 IDLE_MS = 1.0
+NO_SFX = '--no-sfx' in sys.argv          # render the music only
 PARTS = {0: (0x14, 0x15, 0x16, 0), 1: (0x17, 0x18, 0x19, 0), 2: (0x1A, 0x1B, 0x1C, 0x11),
          3: (0x1D, 0x1E, 0x1F, 0x11), 4: (0x20, 0x21, 0x22, 0x11), 5: (0x23, 0x24, 0x25, 0x11),
          6: (0x26, 0x27, 0x28, 0x11), 7: (0x29, 0x2A, 0x2B, 0x11), 8: (0x7D, 0x7E, 0x7F, 0)}
@@ -310,7 +311,7 @@ def render(vm, data, path, rate):
     """Mix sound effects and music (4 shared channels, as in the original: the last start on a channel
     wins) into a 16-bit stereo WAV (channels 0 + 3 left, 1 + 2 right, each side x 2). Samples: 8-byte header (length / 2, loop length / 2, big endian),
     signed 8-bit data; volume 0..63; the channel steps through the sample at f / rate."""
-    ev = sorted([e for e in vm.events if e[1] == 'sfx'] + [e for e in vm.music.events if e[1] in ('mnote', 'mstop', 'mvol', 'music_end')],
+    ev = sorted([e for e in vm.events if e[1] == 'sfx' and not NO_SFX] + [e for e in vm.music.events if e[1] in ('mnote', 'mstop', 'mvol', 'music_end')],
                 key=lambda e: e[0])
     end_t = max([e[0] for e in ev] + [vm.t]) + 2000
     n = int(end_t * rate / 1000)
