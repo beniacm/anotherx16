@@ -33,14 +33,15 @@ SRCDIR := src
 ifeq ($(TARGET),m65)
 # the MEGA65 build: no unpacker (the data file holds the unpacked resources), the shim in src/m65,
 # cx16.inc generated from the toolchain's with the extension's I/O page (inc/m65 comes first)
-  BIN     := bin/m65
+  M65BIN  ?= bin/m65
+  BIN     := $(M65BIN)
   OBJDIR  := $(BIN)/obj
   OUT     := $(BIN)/ANOTHER.PRG
   GENINC  := $(BIN)/inc
   ASMINC  ?= $(dir $(shell $(CL65) --print-target-path))asminc
   SRC     := main.s bank.s engine.s input.s irq.s opcodes.s polygon.s resource.s \
              sample.s tasks.s text.s vera.s \
-             m65/boot.s m65/shim.s m65/files.s m65/input65.s m65/irq65.s
+             m65/boot.s m65/shim.s m65/files.s m65/input65.s m65/irq65.s m65/pace.s
   ASFLAGS := --cpu 65c02 -t cx16 -I $(GENINC) -I $(INC)/m65 -I $(INC) -I $(SRCDIR) -g -D TARGET_M65=1 $(M65FLAGS)
   LDFLAGS := -C m65.cfg -m $(BIN)/another-m65.map -Ln $(BIN)/another-m65.sym
   LIBS    :=

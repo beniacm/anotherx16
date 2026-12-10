@@ -36,7 +36,40 @@ TARGET_INC = 1
     jsr m65_wait_int
 .endmacro
 
+
+; M65_TIMELOG=1 (measurement builds only): time per work category between two blits (src/m65/pace.s).
+; Categories: 0 VM and the rest, 1 page fill, 2 page copy, 3 polygons, 4 text, 5 sound mixer,
+; 6 resources / part start, 7 display (palette, page), 8 pacing wait. Keeps A, X, Y and P.
+.ifdef M65_TIMELOG
+.global m65_tl_push, m65_tl_pop, m65_tl_opcode
+.macro TL_PUSH cat
+    php
+    pha
+    lda #cat
+    jsr m65_tl_push
+    pla
+    plp
+.endmacro
+.macro TL_POP
+    php
+    pha
+    jsr m65_tl_pop
+    pla
+    plp
+.endmacro
 .else
+.macro TL_PUSH cat
+.endmacro
+.macro TL_POP
+.endmacro
+.endif
+
+.else
+
+.macro TL_PUSH cat
+.endmacro
+.macro TL_POP
+.endmacro
 
 .macro RAMBANK_STA
     sta RAM_BANK

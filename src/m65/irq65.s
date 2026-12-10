@@ -6,14 +6,15 @@
 ; jumps through m65_irqvec (the X16's $0314, which the game's init_irq hooks). The game's handler ends
 ; with JMP (old_irq) = m65_irq_default: VSYNC -> jiffy clock + acknowledge, as the X16 KERNAL. The
 ; X16 KERNAL also scans keyboard and joysticks there; the MEGA65 build reads them when the game asks
-; (input65.s). Only VERA's VSYNC interrupt is enabled (vera_init), as on the X16.
+; (input65.s). Of VERA's interrupts only VSYNC is enabled (vera_init), as on the X16. CIA1 timer A
+; (the 20 ms slice clock of pace.s) is served here and does not reach the game's handler.
 
 .setcpu "4510"
 .include "cx16.inc"
 .include "m65/m65hw.inc"
 
 .export m65_irq_entry, m65_nmi_entry, m65_irq_init, m65_irqvec, m65_jiffies
-.import m65_irqcount
+.import m65_irqcount, m65_slices
 
 .segment "M65BSS"
 m65_irqvec:	.res 2		; what $0314 was on the X16
@@ -27,7 +28,13 @@ m65_jiffies:	.res 3		; +1 per VERA VSYNC (as the X16 KERNAL's clock)
 	phy
 	phz
 	ldz #0			; Z = 0 rule for everything the handler calls
-	inc m65_irqcount
+	lda CIA1_ICR		; CIA1 timer A = the 20 ms slice clock (pace.s); reading acknowledges it
+	bpl vera
+	inc m65_slices
+	bne :+
+	inc m65_slices+1
+:	jmp m65_irq_return	; (a VERA interrupt pending as well comes back at once: level triggered)
+vera:	inc m65_irqcount
 	jmp (m65_irqvec)
 .endproc
 
@@ -46,7 +53,12 @@ m65_jiffies:	.res 3		; +1 per VERA VSYNC (as the X16 KERNAL's clock)
 	inc m65_jiffies+2
 :	lda #$01
 	sta VERA::IRQ_FLAGS	; acknowledge VSYNC
-ret:	plz
+ret:
+	; fall through
+.endproc
+
+.proc m65_irq_return
+	plz
 	ply
 	plx
 	pla

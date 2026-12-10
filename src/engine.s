@@ -212,6 +212,15 @@ STARTING_PART = 0
 ; A: page number
 ; ---------------------------------------------------------------
 .proc update_display
+.ifdef TARGET_M65
+    ; MEGA65: the original game's pacing -- wait for the pause slices (variable $FF) x 20 ms since the
+    ; previous blit, sound fed meanwhile (src/m65/pace.s); M65_NOPACE=1 keeps the X16 behaviour below
+    .import m65_blit
+    pha
+    lda engine_vars+$FF
+    jsr m65_blit
+    pla
+.endif
     cmp #$fe
     beq set_next_palette
 
@@ -242,10 +251,12 @@ STARTING_PART = 0
         jsr set_vera_page   ; set the VERA page to the display_page
 
         ; 60Hz wait
+.if .not .defined(TARGET_M65) .or .defined(M65_NOPACE)
         lda frame_early ; if interrupt has not been triggered then wait
         beq no_wait
         WAIT_INT ; target 30fps
         WAIT_INT
+.endif
         
     no_wait:
         lda #2

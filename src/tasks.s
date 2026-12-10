@@ -172,7 +172,9 @@
     lda state+engine::next_part
     cmp #$FF
     beq skip_clear
+    TL_PUSH 6
     jsr set_part
+    TL_POP
     jsr clear_tasks
 
     skip_clear:
@@ -185,7 +187,9 @@
     jsr execute_tasks
 
     ; **Update audio
+    TL_PUSH 5
     jsr update_audio
+    TL_POP
 
     rts
 .endproc
@@ -238,18 +242,26 @@
         
         bit #$80            ; Test bit 7 (0x80)
         beq @test_draw_poly  ; bit 7 is 0
+        TL_PUSH 3
         jsr opcode_draw_poly_background
+        TL_POP
         bra while_loop
 
         @test_draw_poly:
         lda opcode
         bit #$40            ; Test bit 6 (0x40)
         beq @execute_opcode  ; bit 6 is 0
+        TL_PUSH 3
         jsr opcode_draw_poly_sprite
+        TL_POP
         bra while_loop
 
         @execute_opcode:
+        .ifdef M65_TIMELOG
+        jsr m65_tl_opcode ; MEGA65 measurement build: opcode_execute inside its category
+        .else
         jsr opcode_execute
+        .endif
         bra while_loop
 
     exit:
@@ -450,6 +462,9 @@
 ; ---------------------------------------------------------------
 ; Execute the opcode based on the value in 'opcode'
 ; ---------------------------------------------------------------
+.ifdef M65_TIMELOG
+.export opcode_execute ; (MEGA65 measurement build: called from src/m65/pace.s)
+.endif
 .proc opcode_execute
     asl ; table is word aligned
     tax

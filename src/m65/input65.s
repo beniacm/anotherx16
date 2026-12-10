@@ -16,7 +16,7 @@
 .include "m65/m65hw.inc"
 
 .export m65k_GETIN, m65k_JOYSTICK_GET, m65_key_pending
-.import m65_exit
+.import m65_exit, m65_wait_int
 
 KEY_ASCII  = $D610
 KEY_DIRECT = $D60F
@@ -49,7 +49,7 @@ col8:		.res 1
 	beq none
 	cmp #$03		; RUN/STOP
 	bne :+
-	jmp m65_exit
+	jmp stop
 :	cmp #$61		; the queue gives ASCII
 	bcc :+
 	cmp #$7B
@@ -61,6 +61,25 @@ col8:		.res 1
 none:	lda #0
 	clc
 	rts
+stop:	; leave only after RUN/STOP (matrix column 7 bit 7) and ESC (column 8 bit 7) are released: the
+	; ROM's reset enters the monitor while RUN/STOP is held
+	lda #7
+	sta KM_SEL
+	lda KM_PEEK
+	and #$80
+	beq stop
+	lda #8
+	sta KM_SEL
+	lda KM_PEEK
+	and #$80
+	beq stop
+	ldx #10			; then 10 frames (167 ms) more
+:	jsr m65_wait_int
+	dex
+	bne :-
+:	jsr m65_key_pending	; and an empty key queue
+	bne :-
+	jmp m65_exit
 .endproc
 
 ; A = joystick number. Returns A = SNES byte 0 (B Y SELECT START UP DOWN LEFT RIGHT, 0 = pressed),

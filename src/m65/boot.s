@@ -27,12 +27,13 @@
 .include "m65/m65hw.inc"
 
 .import main_m65
-.import m65_bank_map_init, m65_irq_init, m65_irq_entry, m65_nmi_entry
+.import m65_bank_map_init, m65_irq_init, m65_pace_init, m65_irq_entry, m65_nmi_entry
 .import m65_dmalist, m65_dma_run, m65_files_init, m65_key_pending
 .import __M_M65SHIM_FILEOFFS__, __M_M65VEC_FILEOFFS__, __MAIN_FILEOFFS__, __MAIN_START__, __BSS_RUN__, __BSS_SIZE__
 .import __M65BSS_RUN__, __M65BSS_SIZE__
 .export m65_exit, m65_saved_xctl
 
+TURBO54 = $D7E2			; K325T core: bit 0 = CPU at 54 MHz (reads $52 / $53)
 FILE_BASE = $2001 - 2		; RAM address of file offset 0 after BASIC 65 loaded the file
 
 FP = $02			; 4-byte zero-page pointer for 32-bit accesses (X16 r0/r1, free here)
@@ -273,6 +274,12 @@ src = * - 2
 :	rts
 .endproc
 
+; the strings of this file are ASCII (file name for the hypervisor, messages for the C65 KERNAL):
+; undo the cx16 character map that -t cx16 applies
+.repeat 96, i
+	.charmap $20 + i, $20 + i
+.endrepeat
+
 .segment "M65PAGE"		; $2200, page aligned (dos_setname needs that)
 name:	.byte "ANOTHER.M65", 0
 magic:	.byte "AW65", 1
@@ -326,6 +333,7 @@ saved_d054:	.byte 0
 saved_d06f:	.byte 0
 m65_saved_xctl:	.byte 0
 saved_vx:	.byte 0
+saved_turbo:	.byte 0
 exit_tmp:	.byte 0
 vcnt:		.word 0
 
@@ -369,6 +377,13 @@ vcnt:		.word 0
 	lda #$40
 	tsb $D031		; FAST
 	tsb VIC_CTRL_D054	; + VFAST = 40.5 MHz
+	lda TURBO54		; K325T 54 MHz switch: bit 0 ($52 / $53); kept for the exit
+	and #$01
+	sta saved_turbo
+.ifdef M65_TURBO54		; (measurement builds only: CPU at 54 MHz; CIA and VERA timing do not change)
+	lda #1
+	sta TURBO54
+.endif
 	; (NTSC raster and the extension enable were set by the boot code)
 
 	; MAIN image (code and data, not the BSS) -> its run address by a forward DMA copy
@@ -418,6 +433,7 @@ vcnt:		.word 0
 
 	jsr m65_bank_map_init	; MB 0, bank 0 at $A000
 	jsr m65_irq_init
+	jsr m65_pace_init	; CIA1 timer A: 20 ms slices
 	jsr m65_files_init
 :	jsr m65_key_pending	; drop keys typed before the start (RUN, RETURN)
 	bne :-
@@ -555,6 +571,8 @@ FXCTRL = IO_PAGE + $29		; DCSEL 2: FX_CTRL
 	STA32 VX_ENABLE_ADDR32
 	lda m65_saved_xctl
 	STA32 XCTL_ADDR32
+	lda saved_turbo
+	sta TURBO54		; 40.5 / 54 MHz as found (a reset clears it as well)
 no_xregs:
 	lda saved_d06f
 	sta VIC_PALNTSC
