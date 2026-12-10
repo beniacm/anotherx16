@@ -325,13 +325,11 @@ ml_bad:	PRINT s_mlbad
 	lda #LDR_E_MEMLIST
 	jmp fail
 ml_ok:
-	; 3. the BANK files
+	; 3. the BANK files: first check all (presence, length), report every problem, then load
 	lda #0
-	sta bp_t
-	sta bp_t+1
-	sta bp_t+2		; stage offset
+	sta errcode
 	ldx #1
-bank_loop:
+chk_loop:
 	stx bp_res
 	txa
 	asl
@@ -340,21 +338,21 @@ bank_loop:
 	lda need,y
 	ora need+1,y
 	ora need+2,y
-	jeq bank_next
+	jeq chk_next
 	lda found,x
 	bne :+
 	jsr pr_file
 	PRINT s_missing
-	PRINT s_howto
 	lda #LDR_E_NOBANK
-	jmp fail
+	jsr seterr
+	jmp chk_next
 :	; length >= need?
 	txa
 	asl
 	asl
 	tax			; flen index
 	lda flen+3,x
-	bne long_enough
+	jne chk_next
 	lda flen+2,x
 	cmp need+2,y
 	bne :+
@@ -363,7 +361,7 @@ bank_loop:
 	bne :+
 	lda flen,x
 	cmp need,y
-:	bcs long_enough
+:	jcs chk_next
 	ldx bp_res
 	jsr pr_file
 	PRINT s_short
@@ -391,9 +389,38 @@ bank_loop:
 	sta bp_n+2
 	jsr prdec
 	jsr crlf
-	PRINT s_howto
 	lda #LDR_E_SHORT
+	jsr seterr
+chk_next:
+	ldx bp_res
+	inx
+	cpx #NFILES
+	jne chk_loop
+	lda errcode
+	beq load_banks
+	PRINT s_howto
+	lda errcode
 	jmp fail
+seterr:	ldx errcode		; keep the first error code
+	bne :+
+	sta errcode
+:	rts
+load_banks:
+	lda #0
+	sta bp_t
+	sta bp_t+1
+	sta bp_t+2		; stage offset
+	ldx #1
+bank_loop:
+	stx bp_res
+	txa
+	asl
+	adc bp_res		; x * 3
+	tay
+	lda need,y
+	ora need+1,y
+	ora need+2,y
+	jeq bank_next
 long_enough:
 	lda bp_t
 	sta stage_off,y
