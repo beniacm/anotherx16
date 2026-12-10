@@ -839,52 +839,49 @@ intime:
 	bne :+
 	inc ST_BLITS+3
 :
-.ifdef M65N_SNAP
-	; test build: frame n = ST_BLITS - 1 with n & M65N_SNAP = 0 -> attic $8400000 + 32,000 k (k < 32);
-	; ST_STOP+1 = k
+.if .defined(M65N_SNAP) .or .defined(M65N_SNAPLIST)
+	; test builds: the displayed page of selected frames (frame n = ST_BLITS - 1) -> attic $8200000 +
+	; 32,000 k (k < 131; the loader's staging area, free after loading); ST_STOP+1 = k.
+	; M65N_SNAP = mask: frames with n & mask = 0; M65N_SNAPLIST: the frames of snaplist.inc (ascending)
 	lda ST_BLITS
 	sec
 	sbc #1
-	and #M65N_SNAP
-	bne @nosnap
-	lda ST_BLITS
-	ora ST_BLITS+1
-	beq @nosnap
-	ldx snap_k
-	cpx #32
-	bcs @nosnap
-	lda state+engine::display_page
-	and #3
-	tay
-	lda #0
-	sta dj_src
-	sta dj_smb
-	sta dj_cmd
-	lda page_hi,y
-	sta dj_src+1
-	lda page_bank,y
-	sta dj_src+2
-	lda #ATTIC_MB($8400000)
-	sta dj_dmb
-	lda snap_lo,x
-	sta dj_dst
-	lda snap_mid,x
-	sta dj_dst+1
-	lda snap_hi,x
-	sta dj_dst+2
-	lda #<PAGE_BYTES
-	sta dj_cnt
-	lda #>PAGE_BYTES
-	sta dj_cnt+1
-	lda #1
-	sta dj_sstep
-	sta dj_dstep
-	jsr dma_run
-	lda #0
-	sta dj_dmb
-	inc snap_k
+	sta v_t
+	lda ST_BLITS+1
+	sbc #0
+	sta v_t+1		; n
+.ifdef M65N_SNAPLIST
 	lda snap_k
-	sta ST_STOP+1
+	cmp #snap_n
+	bcs @nosnap
+	lda snap_tp		; next entry of snap_tab (pointer advanced by 2 per snapshot)
+	sta fp1
+	lda snap_tp+1
+	sta fp1+1
+	ldy #0
+	lda (fp1),y
+	cmp v_t
+	bne @nosnap
+	iny
+	lda (fp1),y
+	cmp v_t+1
+	bne @nosnap
+	clc
+	lda snap_tp
+	adc #2
+	sta snap_tp
+	bcc :+
+	inc snap_tp+1
+:
+.else
+	lda v_t
+	and #<M65N_SNAP
+	bne @nosnap
+.endif
+	lda snap_k
+	cmp #131
+	bcs @nosnap
+	jsr snap_page
 @nosnap:
 .endif
 .ifdef M65N_STOPAT
@@ -902,20 +899,50 @@ intime:
 .endif
 	rts
 .endproc
-.ifdef M65N_SNAP
+.if .defined(M65N_SNAP) .or .defined(M65N_SNAPLIST)
 snap_k:	.byte 0
-snap_lo:
-	.repeat 64, n
-	.byte <(n * PAGE_BYTES)
-	.endrepeat
-snap_mid:
-	.repeat 64, n
-	.byte >(n * PAGE_BYTES)
-	.endrepeat
-snap_hi:
-	.repeat 64, n
-	.byte ATTIC_BANK($8400000 + n * PAGE_BYTES)
-	.endrepeat
+snap_ptr: .dword $8200000
+.ifdef M65N_SNAPLIST
+.include "m65n/snaplist.inc"	; snap_n, snap_tab (words)
+snap_tp: .word snap_tab
+.endif
+; displayed page -> attic snap_ptr, snap_ptr += 32,000, snap_k += 1
+.proc snap_page
+	lda state+engine::display_page
+	and #3
+	tay
+	lda #0
+	sta dfc_src
+	lda page_hi,y
+	sta dfc_src+1
+	lda page_bank,y
+	sta dfc_src+2
+	lda #0
+	sta dfc_src+3
+	ldx #3
+:	lda snap_ptr,x
+	sta dfc_dst,x
+	dex
+	bpl :-
+	lda #<PAGE_BYTES
+	sta dfc_cnt
+	lda #>PAGE_BYTES
+	sta dfc_cnt+1
+	jsr dfc_copy
+	clc
+	lda snap_ptr
+	adc #<PAGE_BYTES
+	sta snap_ptr
+	lda snap_ptr+1
+	adc #>PAGE_BYTES
+	sta snap_ptr+1
+	bcc :+
+	inc snap_ptr+2
+:	inc snap_k
+	lda snap_k
+	sta ST_STOP+1
+	rts
+.endproc
 .endif
 .ifndef PACE_CAP
 PACE_CAP = 10			; absolute timeline: at most 200 ms are caught up
