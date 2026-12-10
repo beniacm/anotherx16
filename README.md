@@ -1,3 +1,17 @@
+# AnotherX16 for the MEGA65 (VERA extension)
+
+This is a fork of [cosmicr/anotherx16](https://github.com/cosmicr/anotherx16), the X16 port of
+**Another World** (Out of This World). The default branch adds a port to the MEGA65's 45GS02 CPU for a
+MEGA65 core with a VERA-compatible video / sound extension (`make TARGET=m65`), with the game's original
+frame timing and its music. The game engine is upstream's; the X16 build (`make`) stays byte-identical to
+upstream's release v1.3. No game data is in this repository: you need the MS-DOS version's data files.
+
+How to build, what hardware it needs, how to start it and how it differs from the X16: [M65.md](M65.md).
+
+Upstream's README follows.
+
+---
+
 # Another World for the Commander X16
 
 ![screenshot](screenshot.png)
