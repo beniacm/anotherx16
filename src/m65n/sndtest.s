@@ -1,31 +1,35 @@
 ; sndtest.s -- stock MEGA65: stand-alone test of the audio DMA sound back end (src/m65n/audiodma.s)
 ; Part of the MEGA65 port of AnotherX16; GPL-3.0-or-later (see LICENSE).
 ;
-; SNDTEST.PRG (BASIC 65, "10 SYS 8205") loads the test file AWSND.M65 from the SD card's root into
-; attic RAM ($8000000; made on the PC by scripts/m65/mksndblob.py from the game's own files, never part
-; of this repository). If the hypervisor cannot load it but attic RAM already holds a valid file
-; (an emulator started with the file in attic RAM) the test uses that one.
-; File: "AWS1", resources n (1), schedule steps m (2), 0; n x (resource, type, length (2), offset (4));
-; m x (slices to wait (2), op, p1, p2 (2), p3, p4); then the resources.
-; The sound resources (type 0) are copied to chip RAM from $40000 (the audio DMA reads chip RAM only);
-; music modules stay in attic RAM (only the CPU reads them). Then the schedule runs on the 20 ms slice
-; clock: op 1 sound (p1 resource, p2 channel, p3 frequency index, p4 volume), 2 music (p1 resource,
-; p2 delay, p3 position), 3 music off, 4 all off (init_audio), 5 phase marker (p1 -> border colour),
-; 0 end. At the end: snd_exit, border green, any key -> reset.
+; SNDTEST.PRG (BASIC 65, "10 SYS 8205") loads from the SD card's root, by the hypervisor:
+;   ANOTHER.M65  the game's resource image (scripts/m65/mkblob.py) -> attic RAM $8000000 (SND_BLOB)
+;   AWSNDS.M65   the test schedule (scripts/m65/mksndblob.py)    -> attic RAM $8200000
+; (both made on the PC from the game's own files; never part of this repository). Then it takes the
+; machine over (no ROM, own interrupt), allows writes to $20000-$3FFFF (hypervisor trap: the sample
+; pool lives in the C65 ROM banks) and runs the schedule on the 20 ms slice clock:
+;   "AWS2", steps m (2), 0, 0; m x (slices to wait (2), op, p1, p2 (2), p3, p4)
+;   (the back end resolves resources through snd_resolve below: the image's directory and
+;   MEMLIST.BIN, as the engine does)
+;   op 1 sound (p1 resource, p2 channel, p3 frequency index, p4 volume), 2 music (p1 resource, p2
+;   delay, p3 position), 3 music off, 4 all off (init_audio), 5 phase marker (p1 -> border colour),
+;   6 preload (p1 resource), 9 slices per tick call (p1: the interrupt calls m65_audio_tick with
+;   A = p1 every p1 slices, as a frame interrupt that sees 0-2 slices per call), 0 end.
+; At the end: snd_exit, border green; the C65 ROM is overwritten: leave by reset.
 ; Slice clock: CIA1 timer A, the latch for 20.000 ms on the platform ($D60F bit 5: real hardware or
 ; emulator; $D06F bit 7: NTSC raster): hardware PAL 19655 (982,800 Hz, not measured), NTSC 20415
 ; (1,020,783 Hz, measured on the K325T: see src/m65/m65hw.inc); Xemu 32 CIA ticks per raster line:
 ; PAL 19967 (998,400 Hz = 32 x 624 lines x 50, measured: latch 19999 gave 20.030 ms), NTSC 20139
 ; (1,006,992 Hz, not measured).
-; SND_LOG=1: every register programming of the back end is logged to chip RAM $12010.. (16 bytes,
-; see scripts/m65/sndcheck.py); header at $12000: "SNDL", records (2), latch (2), done flag, platform.
+; SND_LOG=1: every register programming and pool action of the back end is logged to chip RAM
+; $12010.. (16 bytes, see scripts/m65/sndcheck.py); header at $12000: "SNDL", records (2), latch (2),
+; done flag, platform, loaded (bit 0 image, bit 1 schedule).
 
 .setcpu "4510"
 .macpack longbranch
 
 .import init_audio, update_audio, m65_play_sound, m65_music, m65_audio_tick, m65_snd_ch, mres, mdel
-.import snd_exit
-.export snd_resolve, engine_vars
+.import snd_exit, snd_preload
+.export engine_vars, snd_resolve
 .exportzp snd_zm, snd_zi, sound_enabled
 .ifdef SND_LOG
 .export snd_log
@@ -41,6 +45,7 @@
 .endmacro
 
 HTRAP_DOS = $D640
+HTRAP_MEM = $D641
 CIA1_TALO = $DC04
 CIA1_TAHI = $DC05
 CIA1_ICR  = $DC0D
@@ -52,45 +57,38 @@ VIC_CTRLA = $D030
 VIC_IRQMASK = $D01A
 VIC_IRQFLAG = $D019
 BORDER    = $D020
-KEYQ      = $D610
 DMA_ADDRLSB_ETRIG = $D705
 DMA_ADDRMSB = $D701
 DMA_ADDRBANK = $D702
 DMA_ADDRMB = $D704
-CHIP_FIRST = $04		; samples from $40000
-CHIP_END   = $06		;   up to $5FFFF
 LOG_HDR    = $012000
 LOG_REC    = $012010
 LOG_END    = $01F000		; (below the colour RAM window at $1F800)
 SCREEN     = $0800
 
+snd_zm = $0A			; the back end's zero page, as in the engine's map ($0A-$11)
+snd_zi = $0E
+IMAGE = $8000000		; resource image (mkblob.py): directory at +8, MEMLIST.BIN at +8 + 146 x 8
+
 .segment "ZEROPAGE"
-snd_zm:		.res 4
-snd_zi:		.res 4
-TP:		.res 4		; test: pointer into the file (attic RAM)
+TP:		.res 4		; test: pointer into the schedule (attic RAM)
 LP:		.res 4		; test: log pointer
 sound_enabled:	.res 1
-loaded:		.res 1		; 1 = the hypervisor loaded the file (zero page: survives the BSS clear)
+loaded:		.res 1		; bit 0 image, bit 1 schedule loaded by the hypervisor (survives the BSS clear)
 
 .segment "BSS"
 engine_vars:	.res $200
-res_a0:		.res 256
-res_a1:		.res 256
-res_a2:		.res 256
-res_a3:		.res 256
-res_ty:		.res 256	; $FF: not loaded
 slices:		.res 2
 target:		.res 2
-nres:		.res 1
-nsteps:		.res 2
-ofs:		.res 4
 step:		.res 8
-dst:		.res 3
-len:		.res 2
 latch:		.res 2
 platform:	.res 1		; bit 0 real hardware, bit 1 NTSC raster
 nlog:		.res 2
-tmp:		.res 2
+per_call:	.res 1		; slices per tick call
+pend:		.res 1
+rv:		.res 2		; snd_resolve scratch
+rv4:		.res 2
+rofs:		.res 3
 
 .segment "LOADADDR"
 	.word $2001
@@ -114,44 +112,87 @@ line_end:
 	tsb $D054
 	ldx #<msg_load
 	jsr print
-	; the file -> attic RAM by the hypervisor
 	stz loaded
-	lda #$2E		; dos_setname (name page aligned, bottom 32 KB)
-	ldx #<fname
-	ldy #>fname
-	sta HTRAP_DOS
-	clv
-	bcc noload
-	lda #$3E		; dos_loadfile_attic -> $8000000
-	ldx #0
-	ldy #0
-	ldz #0
-	sta HTRAP_DOS
-	clv
-	ldz #0
-	bcc noload
-	inc loaded
-noload:	; valid file in attic RAM?
-	lda #0
-	sta TP
-	sta TP+1
+	ldx #<fimage		; the image -> $8000000
+	ldz #$00
+	jsr load
+	bcc :+
+	lda #1
+	tsb loaded
+:	ldx #<fsched		; the schedule -> $8200000 (above the image, < 2 MB)
+	ldz #$20
+	jsr load
+	bcc :+
+	lda #2
+	tsb loaded
+:	; both valid in attic RAM? ("AW65" at $8000000, "AWS2" at $8200000)
+	lda #$00
 	sta TP+2
-	lda #$08
-	sta TP+3
 	ldx #0
-:	txa
-	taz
-	LDA_FAR TP
-	cmp magic,x
+	jsr magic4
 	bne bad
-	inx
-	cpx #4
-	bne :-
-	ldz #0
+	lda #$20
+	sta TP+2
+	ldx #4
+	jsr magic4
+	bne bad
 	jmp takeover
 bad:	ldz #0
 	ldx #<msg_bad
 	jmp print		; back to BASIC
+.endproc
+
+; X = low byte of the name (name page), Z = attic address bits 16-23 -> carry set if loaded
+; (the hypervisor takes the name from the start of the page: copy it there first)
+.proc load
+	ldy #0
+:	lda fname,x
+	sta fname,y
+	beq :+
+	inx
+	iny
+	bra :-
+:	phz
+	lda #$2E		; dos_setname
+	ldx #<fname
+	ldy #>fname
+	sta HTRAP_DOS
+	clv
+	plz
+	bcc no
+	lda #$3E		; dos_loadfile_attic: X/Y/Z = address bits 0-23 under $8000000
+	ldx #0
+	ldy #0
+	sta HTRAP_DOS
+	clv
+	ldz #0
+	rts			; (carry from the trap)
+no:	ldz #0
+	clc
+	rts
+.endproc
+
+; TP+2 set: the 4 bytes at $8xx0000 against magic,X -> Z flag set if equal
+.proc magic4
+	lda #0
+	sta TP
+	sta TP+1
+	lda #$08
+	sta TP+3
+	ldy #4
+:	txa
+	and #3
+	taz
+	LDA_FAR TP
+	cmp magic,x
+	bne out
+	inx
+	dey
+	bne :-
+out:	php
+	ldz #0
+	plp
+	rts
 .endproc
 
 .proc print			; X = low byte of a message in the name page
@@ -180,6 +221,10 @@ src = * - 2
 	sta VIC_KEY
 	lda #$53
 	sta VIC_KEY
+	lda #$02		; hypervisor: ROM area ($20000-$3FFFF) writable (the sample pool)
+	sta HTRAP_MEM
+	clv
+	ldz #0
 	lda #0
 	sta VIC_CTRLA		; no C65 ROMs, CRAM2K off
 	lda #$35
@@ -206,24 +251,14 @@ src = * - 2
 	sta $FFFA
 	lda #>nmi
 	sta $FFFB
-	; BSS := 0
-	lda #3			; fill
-	sta dl_cmd
-	lda #<__BSS_SIZE__
-	sta dl_cnt
-	lda #>__BSS_SIZE__
-	sta dl_cnt+1
-	stz dl_src
-	stz dl_src+1
-	stz dl_src+2
-	lda #<__BSS_RUN__
-	sta dl_dst
-	lda #>__BSS_RUN__
-	sta dl_dst+1
-	stz dl_dst+2
-	stz dl_smb
-	stz dl_dmb
-	jsr dma_run
+	; BSS := 0 (DMA fill)
+	lda #0
+	sta DMA_ADDRBANK
+	sta DMA_ADDRMB
+	lda #>bssfill
+	sta DMA_ADDRMSB
+	lda #<bssfill
+	sta DMA_ADDRLSB_ETRIG
 	; log area header := 0
 	lda #<LOG_HDR
 	sta LP
@@ -231,9 +266,9 @@ src = * - 2
 	sta LP+1
 	lda #^LOG_HDR
 	sta LP+2
-	stz LP+3
-	ldz #15
 	lda #0
+	sta LP+3
+	ldz #15
 :	STA_FAR LP
 	dez
 	bpl :-
@@ -242,17 +277,9 @@ src = * - 2
 	sta LP
 	lda #>LOG_REC
 	sta LP+1
-	stz nlog
-	stz nlog+1
 	lda #1
 	sta sound_enabled
-	ldx #0
-	lda #$FF
-:	sta res_ty,x
-	inx
-	bne :-
-	jsr copy_resources
-	jcs fail
+	sta per_call
 	; the slice clock: latch index = real hardware (1) + NTSC raster (2)
 	ldx #0
 	lda $D60F
@@ -263,7 +290,7 @@ src = * - 2
 	bpl :+
 	inx
 	inx
-:	stx platform		; bit 0 real hardware, bit 1 NTSC raster
+:	stx platform
 	txa
 	asl
 	tax
@@ -280,174 +307,25 @@ src = * - 2
 	sta CIA1_ICR
 	jsr init_audio
 	jsr write_hdr
-	; schedule: TP := file + 8 + n x 8
-	lda nres
-	stz TP+1
-	asl
-	rol TP+1
-	asl
-	rol TP+1
-	asl
-	rol TP+1
-	clc
-	adc #8
+	; schedule: TP := $8200008
+	lda #8
 	sta TP
-	bcc :+
-	inc TP+1
-:	stz TP+2
+	lda #0
+	sta TP+1
+	lda #$20
+	sta TP+2
 	lda #$08
 	sta TP+3
-	stz slices
-	stz slices+1
-	stz target
-	stz target+1
 	cli
 	jmp run
-fail:	lda #2
-	sta BORDER
-:	bra :-
 .endproc
 
 latches:	.word 19967, 19655, 20139, 20415	; Xemu PAL, hardware PAL, Xemu NTSC, hardware NTSC
 
-; copy the sound resources to chip RAM, note every resource's address; carry set if they do not fit
-.proc copy_resources
-	; header: n, m
-	ldz #4
-	LDA_FAR TP
-	sta nres
-	inz
-	LDA_FAR TP
-	sta nsteps
-	inz
-	LDA_FAR TP
-	sta nsteps+1
-	ldz #0
-	stz dst
-	stz dst+1
-	lda #CHIP_FIRST
-	sta dst+2
-	lda #8
-	sta TP
-	ldx nres
-	jeq done
-next:	phx
-	ldz #0
-	LDA_FAR TP
-	tax			; resource
-	ldz #1
-	LDA_FAR TP
-	sta res_ty,x
-	ldz #2
-	LDA_FAR TP
-	sta len
-	ldz #3
-	LDA_FAR TP
-	sta len+1
-	ldz #4
-	LDA_FAR TP
-	sta ofs
-	ldz #5
-	LDA_FAR TP
-	sta ofs+1
-	ldz #6
-	LDA_FAR TP
-	sta ofs+2
-	ldz #0
-	lda res_ty,x
-	beq sound
-	; other types: stay in attic RAM ($8000000 + offset)
-	lda ofs
-	sta res_a0,x
-	lda ofs+1
-	sta res_a1,x
-	lda ofs+2
-	sta res_a2,x
-	lda #$08
-	sta res_a3,x
-	bra adv
-sound:	lda dst
-	sta res_a0,x
-	lda dst+1
-	sta res_a1,x
-	lda dst+2
-	sta res_a2,x
-	stz res_a3,x
-	; DMA attic ($8000000 + ofs) -> chip RAM dst, len bytes
-	stz dl_cmd		; copy
-	lda len
-	sta dl_cnt
-	lda len+1
-	sta dl_cnt+1
-	lda ofs
-	sta dl_src
-	lda ofs+1
-	sta dl_src+1
-	lda ofs+2
-	and #$0F
-	sta dl_src+2
-	lda ofs+2
-	lsr
-	lsr
-	lsr
-	lsr
-	ora #$80
-	sta dl_smb
-	lda dst
-	sta dl_dst
-	lda dst+1
-	sta dl_dst+1
-	lda dst+2
-	and #$0F
-	sta dl_dst+2
-	stz dl_dmb
-	jsr dma_run
-	clc
-	lda dst
-	adc len
-	sta dst
-	lda dst+1
-	adc len+1
-	sta dst+1
-	lda dst+2
-	adc #0
-	sta dst+2
-	cmp #CHIP_END
-	bcs full
-adv:	clc
-	lda TP
-	adc #8
-	sta TP
-	bcc :+
-	inc TP+1
-:	plx
-	dex
-	jne next
-done:	stz TP
-	stz TP+1
-	clc
-	rts
-full:	plx
-	sec
-	rts
-.endproc
-
-.proc dma_run
-	lda #0
-	sta DMA_ADDRMB
-	sta DMA_ADDRBANK
-	lda #>dmalist
-	sta DMA_ADDRMSB
-	lda #<dmalist
-	sta DMA_ADDRLSB_ETRIG
-	rts
-.endproc
-
 ; the schedule (main program)
 .proc run
 loop:	jsr update_audio
-	; next step
-	ldx #7
+	ldx #7			; next step
 :	txa
 	taz
 	LDA_FAR TP
@@ -477,15 +355,11 @@ wait:	jsr update_audio
 	sta TP
 	bcc :+
 	inc TP+1
-	bne :+
-	inc TP+2
 :	jsr show
 .ifdef SND_LOG
 	php
 	sei
-	lda #7			; schedule op: kind 7, p1.. at +4
-	sta snd_lrec+2
-	ldx #2
+	ldx #2			; schedule step: kind 7, op and parameters at +4..+9
 :	lda step,x
 	sta snd_lrec+2,x
 	inx
@@ -499,7 +373,7 @@ wait:	jsr update_audio
 	plp
 .endif
 	lda step+2
-	beq end
+	jeq end
 	cmp #1
 	bne :+
 	lda step+4
@@ -538,6 +412,19 @@ wait:	jsr update_audio
 	bne :+
 	lda step+3
 	sta BORDER
+	jmp loop
+:	cmp #6
+	bne :+
+	ldx step+3
+	jsr snd_preload
+	jmp loop
+:	cmp #9
+	bne :+
+	sei
+	lda step+3
+	sta per_call
+	stz pend
+	cli
 :	jmp loop
 end:	jsr snd_exit
 	lda #5
@@ -545,22 +432,7 @@ end:	jsr snd_exit
 	lda #1
 	sta done_flag
 	jsr write_hdr
-:	lda KEYQ		; any key: leave as after a reset
-	beq :-
-	sta KEYQ
-	sei
-	lda #0
-	tax
-	tay
-	taz
-	map
-	eom
-	lda #$3F
-	sta $00
-	sta $01
-	lda #0
-	sta VIC_CTRLA
-	jmp ($FFFC)
+:	bra :-			; (the ROM is gone: reset)
 .endproc
 
 ; step counter on the screen (top left, 4 hex digits) -- the test's only output besides the border
@@ -591,7 +463,7 @@ dig:	cmp #10
 	rts
 .endproc
 
-.proc write_hdr			; log header at $12000: "SNDL", records, latch, done, platform
+.proc write_hdr			; log header at $12000: "SNDL", records, latch, done, platform, loaded
 	php
 	sei
 	lda LP
@@ -683,26 +555,8 @@ full:	rts
 .endproc
 .endif
 
-; X = resource -> carry clear, A = type, snd_zm = its address; carry set if not loaded
-.proc snd_resolve
-	lda res_ty,x
-	cmp #$FF
-	beq no
-	lda res_a0,x
-	sta snd_zm
-	lda res_a1,x
-	sta snd_zm+1
-	lda res_a2,x
-	sta snd_zm+2
-	lda res_a3,x
-	sta snd_zm+3
-	lda res_ty,x
-	clc
-	rts
-no:	sec
-	rts
-.endproc
-
+; the slice clock; the back end's tick every per_call slices with A = per_call (a frame interrupt
+; would pass 0, 1 or 2)
 .proc irq
 	pha
 	phx
@@ -715,7 +569,17 @@ no:	sec
 	inc slices
 	bne :+
 	inc slices+1
+:	inc pend
+	lda pend
+	cmp per_call
+	bcc out
+	lda #0
+	sta pend
+	lda per_call		; per_call calls back to back (a frame interrupt makes 0-2)
+	sta pend
 :	jsr m65_audio_tick
+	dec pend
+	bne :-
 out:	plz
 	ply
 	plx
@@ -727,26 +591,112 @@ out:	plz
 	rti
 .endproc
 
+; X = resource -> carry clear, A = type (MEMLIST.BIN), snd_zm = the resource in the image (directory
+; offset); carry set if out of range or without data. Main program (SEI). Keeps X.
+.proc snd_resolve
+	cpx #146
+	jcs no
+	stz rv+1		; directory entry: IMAGE + 8 + 8 x resource
+	txa
+	asl
+	rol rv+1
+	asl
+	rol rv+1
+	asl
+	rol rv+1
+	clc
+	adc #8
+	sta snd_zm
+	lda rv+1
+	adc #0
+	sta snd_zm+1
+	lda #^IMAGE
+	sta snd_zm+2
+	lda #<(IMAGE >> 24)
+	sta snd_zm+3
+	ldz #4			; length (< 16 MB): 0 = no data
+	LDA_FAR snd_zm
+	sta rv
+	ldz #5
+	LDA_FAR snd_zm
+	ora rv
+	sta rv
+	ldz #6
+	LDA_FAR snd_zm
+	ora rv
+	beq no
+	ldz #0			; offset (< 16 MB): bytes 0-2 -> rofs
+	LDA_FAR snd_zm
+	sta rofs
+	ldz #1
+	LDA_FAR snd_zm
+	sta rofs+1
+	ldz #2
+	LDA_FAR snd_zm
+	sta rofs+2
+	ldz #0			; (STZ stores Z)
+	; type: IMAGE + 8 + 146 x 8 + 20 x resource + 1
+	stz rv+1
+	txa
+	asl
+	rol rv+1
+	asl
+	rol rv+1		; x 4
+	sta rv4
+	lda rv+1
+	sta rv4+1
+	lda rv4
+	asl
+	rol rv+1
+	asl
+	rol rv+1		; x 16 (low byte in A)
+	clc
+	adc rv4
+	sta rv
+	lda rv+1
+	adc rv4+1
+	sta rv+1		; x 20
+	clc
+	lda rv
+	adc #<(8 + 146 * 8 + 1)
+	sta snd_zm
+	lda rv+1
+	adc #>(8 + 146 * 8 + 1)
+	sta snd_zm+1
+	ldz #0
+	LDA_FAR snd_zm
+	pha
+	lda rofs		; snd_zm := IMAGE + offset
+	sta snd_zm
+	lda rofs+1
+	sta snd_zm+1
+	lda rofs+2
+	sta snd_zm+2
+	pla
+	clc
+	rts
+no:	ldz #0
+	sec
+	rts
+.endproc
 .segment "RODATA"
-magic:		.byte "AWS1"
+magic:		.byte "AW65", "AWS2"
 hdr_magic:	.byte "SNDL"
 
 .segment "DATA"
 done_flag:	.byte 0
-dmalist:	.byte $0B		; F018B
-		.byte $80
-dl_smb:		.byte 0
-		.byte $81
-dl_dmb:		.byte 0
-		.byte $00
-dl_cmd:		.byte 0
-dl_cnt:		.word 0
-dl_src:		.byte 0, 0, 0
-dl_dst:		.byte 0, 0, 0
-		.byte 0			; command high byte
-		.word 0			; modulo
+bssfill:	.byte $0A, $00		; F018A, no options
+		.byte $03		; fill
+		.word __BSS_SIZE__
+		.word 0			; fill value 0
+		.byte 0
+		.word __BSS_RUN__
+		.byte 0
+		.word 0
 
 .segment "NAMEPG"
-fname:		.byte "AWSND.M65", 0
-msg_load:	.byte 13, "AW65 DMA SOUND TEST: LOADING AWSND.M65", 13, 0
-msg_bad:	.byte "AWSND.M65 NOT LOADED / NOT A TEST FILE", 13, 0
+fname:		.res 16			; (the name for the hypervisor: page start)
+fimage:		.byte "ANOTHER.M65", 0
+fsched:		.byte "AWSNDS.M65", 0
+msg_load:	.byte 13, "AW65 DMA SOUND TEST: LOADING ANOTHER.M65, AWSNDS.M65", 13, 0
+msg_bad:	.byte "ANOTHER.M65 / AWSNDS.M65 NOT LOADED OR WRONG", 13, 0

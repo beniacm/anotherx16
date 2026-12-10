@@ -6,11 +6,23 @@
 ;   update_audio          main loop: the sound switch (sound_enabled) mutes / unmutes
 ;   m65_play_sound        A = resource, X = frequency index 0..39, Y = volume 0..63, m65_snd_ch = channel
 ;   m65_music             mres = resource, mdel = delay, A = order position (opcode $1A)
-;   m65_audio_tick        once per 20 ms slice, from the slice interrupt (Z = 0, keeps Z = 0)
+;   m65_audio_tick        once per elapsed 20 ms slice, from the frame interrupt (0-2 calls per frame;
+;                         Z = 0 on entry, kept)
+;   snd_preload           X = resource: into the sample pool if it fits without evicting (on load)
 ;   snd_exit              channels off, $D711 and the mixer as found
-; Needs from the engine: snd_resolve (X = resource -> carry clear, A = type, snd_zm = 32-bit address
-; of the resource, header first; carry set if not loaded), engine_vars (mark variable $F4), the zero
-; page pointers snd_zm (main program) and snd_zi (interrupt), sound_enabled.
+; Needs from the engine: snd_resolve (X = resource -> carry clear, A = type, snd_zm = 32-bit address of
+; the resource in the attic image, header first; carry set: none; main program only), the chip-RAM
+; sample pool SND_POOL_BASE .. SND_POOL_END (writable: for $20000-$3FFFF the engine turns the ROM write
+; protection off before init_audio), engine_vars (mark variable $F4), the zero page pointers snd_zm
+; (main program) and snd_zi (interrupt), sound_enabled. Main-program entries run with SEI inside (DMA).
+; The interrupt part (m65_audio_tick and what it touches) must stay outside the band windows.
+;
+; Sample pool: a sound resource is copied whole (header + data + loop) from the image to the pool by
+; DMA when it is first played (or preloaded); blocks are kept in address order. A miss takes the
+; window of consecutive blocks + gaps that fits and whose newest block is the least recently used
+; (least-recently-used replacement; a free gap counts as never used); blocks that a playing channel
+; reads (hardware status) or that are instruments of the running module are pinned and never evicted.
+; No room (all pinned): the sound is not played.
 ;
 ; Hardware (MEGA65 core gs4510.vhdl, the same in releases 0.95 .. 0.97.2; see native/sound/NOTES.md):
 ;   $D711 bit 7 audio DMA on (the four channels then replace the $D6F8-$D6FB digi input of the
@@ -43,7 +55,7 @@
 .endmacro
 
 .export init_audio, update_audio, m65_play_sound, m65_music, m65_audio_tick, m65_snd_ch, mres, mdel
-.export snd_exit
+.export snd_exit, snd_preload
 .import snd_resolve, engine_vars
 .importzp snd_zm, snd_zi
 .globalzp sound_enabled
@@ -68,6 +80,13 @@ CTRL_ON = $80
 CTRL_LOOP = $40
 CTRL_8BIT = $02			; (bit 5 = 0: signed samples)
 CHIP_TOP = $06			; samples must end below $60000
+.ifndef SND_POOL_BASE
+SND_POOL_BASE = $20000		; chip-RAM sample pool (the C65 ROM banks 2-3: 128 KB)
+.endif
+.ifndef SND_POOL_END
+SND_POOL_END = $40000
+.endif
+NB = 48				; pool blocks at most
 
 .segment "BSS"
 m65_snd_ch:	.res 1
@@ -89,6 +108,8 @@ st_b:		.res 3		; scratch: base
 tmp:		.res 4
 cur_ch:		.res 1
 sfx_idx:	.res 1		; frequency index of m65_play_sound (tmp is used by hdr_main)
+st_res:		.res 1		; resource of the channel being started
+ch_res:		.res NCH	; resource a game channel was started with ($FF: none)
 newvol:		.res 1
 ; music
 mu_on:		.res 1
@@ -108,6 +129,36 @@ in_p0:		.res 15
 in_p1:		.res 15
 in_vol:		.res 15
 in_ok:		.res 15
+in_res:		.res 15		; instrument resources (pinned while the module plays or loads; $FF none)
+mu_load:	.res 1		; instruments being resolved (pinned already)
+mu_ires:	.res 1
+; pool (blocks in address order)
+pb_n:		.res 1
+pb_res:		.res NB
+pb_a0:		.res NB		; chip address
+pb_a1:		.res NB
+pb_a2:		.res NB
+pb_l0:		.res NB		; size in bytes (header included)
+pb_l1:		.res NB
+pb_u0:		.res NB		; last use (stamp)
+pb_u1:		.res NB
+pb_pin:		.res NB
+use_ctr:	.res 2
+pr_res:		.res 1
+pr_pre:		.res 1		; 1: preload (no eviction)
+pr_off:		.res 4		; image address of the resource
+pr_size:	.res 3		; bytes to copy
+pr_i:		.res 1		; block index
+pr_a:		.res 3		; chip address
+w_i:		.res 1
+w_j:		.res 1
+w_s:		.res 3		; window start
+w_lim:		.res 3
+w_c:		.res 3		; window cost: newest evicted stamp + 1 (0: no eviction)
+b_i:		.res 1		; best window
+b_j:		.res 1
+b_s:		.res 3
+b_c:		.res 3
 n1:		.res 2		; the two words of a row cell
 n2:		.res 2
 div_n:		.res 3
@@ -141,6 +192,9 @@ mix_vals:	.byte $BE, $BE, $00, $00, $00, $00, $BE, $BE, $BE, $BE, $00, $00, $00,
 	bne done
 	inc first_done
 	stz muted
+	stz pb_n		; the pool is empty (its contents stay valid across parts: the image is fixed)
+	stz use_ctr
+	stz use_ctr+1
 	lda AUD_CTRL
 	sta saved_d711
 	ora #$80		; audio DMA on (other bits as found: mixer path, PWM mode)
@@ -228,10 +282,14 @@ go:	sta tmp
 	ldy #63
 :	sty st_v
 	ldx tmp
-	jsr snd_resolve		; snd_zm := resource (header first), A = type
+	stx st_res
+	jsr snd_resolve		; a sound? (snd_zm := it in the image)
 	bcs out
-	cmp #0			; a sound
+	cmp #0
 	bne out
+	ldx tmp
+	jsr pool_get		; snd_zm := its copy in chip RAM (header first)
+	bcs out
 	jsr hdr_main		; st_s / st_len / st_lp from the header; carry set if unusable
 	bcs out
 	lda sfx_idx
@@ -270,10 +328,17 @@ start:	stz mu_on
 	lda mres+1
 	jne bad
 	ldx mres
-	jsr snd_resolve
+	jsr snd_resolve		; snd_zm := the module in the image (only the CPU reads it)
 	jcs bad
 	cmp #1			; a music module
 	jne bad
+	ldx #14			; no instrument pinned yet
+	lda #$FF
+:	sta in_res,x
+	dex
+	bpl :-
+	lda #1
+	sta mu_load
 	ldx #3
 :	lda snd_zm,x
 	sta mu_base,x
@@ -292,6 +357,7 @@ start:	stz mu_on
 :	ldz #$3F
 	LDA_FAR snd_zm
 	sta mu_norder
+	ldz #0			; (STZ stores Z: keep it 0)
 	; instruments: 15 x (resource, volume) at +2
 	ldx #0
 ins:	stx cur_ch		; (instrument index here)
@@ -311,16 +377,23 @@ ins:	stx cur_ch		; (instrument index here)
 	inz
 	LDA_FAR snd_zm
 	sta in_vol,x		; volume (the high byte is 0)
+	ldz #0
 	lda tmp
 	beq next
+	sta mu_ires
 	tax
-	jsr snd_resolve		; (snd_zm := the sample)
+	jsr snd_resolve
 	bcs next2
 	cmp #0
 	bne next2
+	ldx mu_ires
+	jsr pool_get		; (snd_zm := the sample in chip RAM)
+	bcs next2
 	jsr hdr_main
 	bcs next2
 	ldx cur_ch
+	lda mu_ires
+	sta in_res,x		; pinned from now on
 	lda st_s
 	sta in_s0,x
 	lda st_s+1
@@ -346,7 +419,7 @@ next:	ldz #0
 	ldx cur_ch
 	inx
 	cpx #15
-	bne ins
+	jne ins
 	jsr set_delay
 	lda mu_pos
 	sta mu_order
@@ -357,7 +430,8 @@ next:	ldz #0
 	stz mu_rem+3
 	lda #1
 	sta mu_on
-bad:	ldz #0
+bad:	stz mu_load
+	ldz #0
 	plp
 	rts
 .endproc
@@ -473,6 +547,8 @@ no:	ldz #0
 	ldy hwofs,x
 	lda #0
 	sta CH+C_CTRL,y
+	lda #$FF
+	sta ch_res,x
 .ifdef SND_LOG
 	lda #3
 	jsr log_ch
@@ -485,6 +561,8 @@ no:	ldz #0
 	ldy hwofs,x
 	lda #0
 	sta CH+C_CTRL,y		; off while it is set up
+	lda st_res
+	sta ch_res,x
 	; end := start + length + loop; base := start (+ length with a loop)
 	clc
 	lda st_s
@@ -864,6 +942,8 @@ vkeep:	lda n1
 	bra none
 note:	bit n1+1		; periods >= $8000: none (the division needs < $8000)
 	bmi none
+	lda in_res,y
+	sta st_res
 	lda in_s0,y
 	sta st_s
 	lda in_s1,y
@@ -930,3 +1010,554 @@ none:	rts
 	sta st_f+2
 	rts
 .endproc
+
+
+; ------------------------------------------------------------------------------------------------
+; resource image and sample pool (main program, under SEI)
+; ------------------------------------------------------------------------------------------------
+
+.macro LOGP op
+.ifdef SND_LOG
+	lda #op
+	jsr log_pool
+.endif
+.endmacro
+
+; X = resource: into the pool if it fits without evicting anything (call when the game loads it)
+.proc snd_preload
+	php
+	sei
+	phx
+	jsr snd_resolve
+	plx
+	bcs out
+	cmp #0
+	bne out
+	lda #1
+	sta pr_pre
+	jsr pool_req
+out:	ldz #0
+	plp
+	rts
+.endproc
+
+; X = sound resource, snd_zm = it in the image (snd_resolve) -> carry clear, snd_zm = its copy in
+; chip RAM (header first); carry set: no room
+.proc pool_get
+	stz pr_pre
+	jmp pool_req
+.endproc
+
+.proc pool_req
+	stx pr_res
+	ldx #3			; the image address (for a miss)
+:	lda snd_zm,x
+	sta pr_off,x
+	dex
+	bpl :-
+	ldx #0
+find:	cpx pb_n
+	beq miss
+	lda pb_res,x
+	cmp pr_res
+	beq hit
+	inx
+	bra find
+hit:	stx pr_i
+	lda pr_pre
+	bne :+
+	jsr stamp		; (a preload does not count as a use)
+	LOGP 1
+	jmp give
+:	LOGP 6
+	jmp give
+miss:
+	; bytes = 8 + 2 x (length / 2 + loop length / 2): header words, big endian
+	ldz #1
+	LDA_FAR snd_zm
+	sta pr_size
+	ldz #0
+	LDA_FAR snd_zm
+	sta pr_size+1
+	ldz #3
+	LDA_FAR snd_zm
+	clc
+	adc pr_size
+	sta pr_size
+	ldz #2
+	LDA_FAR snd_zm
+	adc pr_size+1
+	sta pr_size+1
+	lda #0
+	adc #0
+	sta pr_size+2
+	ldz #0
+	asl pr_size
+	rol pr_size+1
+	rol pr_size+2
+	clc
+	lda pr_size
+	adc #8
+	sta pr_size
+	bcc :+
+	inc pr_size+1
+	bne :+
+	inc pr_size+2
+:	lda pr_size+2		; < 64 KB (the hardware's 16-bit top compare)
+	bne bad
+	jsr alloc
+	bcs full
+	jsr copy
+	jsr insert
+	lda pr_pre
+	bne :+
+	jsr stamp
+	LOGP 2
+	bra give
+:	jsr stamp		; (a preloaded block: stamped now, as loaded)
+	LOGP 5
+give:	ldx pr_i
+	lda pb_a0,x
+	sta snd_zm
+	lda pb_a1,x
+	sta snd_zm+1
+	lda pb_a2,x
+	sta snd_zm+2
+	stz snd_zm+3
+	ldz #0
+	clc
+	rts
+full:	lda pr_pre
+	bne :+
+	LOGP 4
+	bra no
+:	LOGP 7
+	bra no
+bad:	LOGP 9
+no:	ldz #0
+	sec
+	rts
+.endproc
+
+; block pr_i: last use := ++use_ctr
+.proc stamp
+	inc use_ctr
+	bne :+
+	inc use_ctr+1
+:	ldx pr_i
+	lda use_ctr
+	sta pb_u0,x
+	lda use_ctr+1
+	sta pb_u1,x
+	rts
+.endproc
+
+; A = resource -> A = 1 if a playing channel reads it or the module (running or loading) uses it;
+; keeps X, Y
+.proc is_pinned
+.ifdef SND_TEST_NOPIN		; failing control of the pool check: nothing is pinned
+	lda #0
+	rts
+.else
+	sta w_lim		; (scratch)
+	phx
+	phy
+	ldx #NCH - 1
+chan:	lda ch_res,x
+	cmp w_lim
+	bne :+
+	ldy hwofs,x
+	lda CH+C_CTRL,y		; still playing: on and not stopped (the hardware clears "on" at the end,
+	and #$88		; Xemu sets "stop")
+	cmp #$80
+	beq yes
+:	dex
+	bpl chan
+	lda mu_on
+	ora mu_load
+	beq not
+	ldx #14
+ins:	lda in_res,x
+	cmp w_lim
+	beq yes
+	dex
+	bpl ins
+not:	ply
+	plx
+	lda #0
+	rts
+yes:	ply
+	plx
+	lda #1
+	rts
+.endif
+.endproc
+
+; room for pr_size bytes: carry clear, pr_i = index for the new block, pr_a = its address (the
+; blocks of the chosen window evicted); carry set if no window fits (pinned blocks / preload)
+.proc alloc
+	ldx #0
+pin:	cpx pb_n
+	beq :+
+	lda pb_res,x
+	jsr is_pinned
+	sta pb_pin,x
+	inx
+	bra pin
+:	lda #$FF
+	sta b_i
+	ldx #0
+win:	stx w_i			; window from the end of block i - 1 (pool start for i = 0)
+	stx w_j
+	stz w_c
+	stz w_c+1
+	stz w_c+2
+	cpx #0
+	bne :+
+	lda #<SND_POOL_BASE
+	sta w_s
+	lda #>SND_POOL_BASE
+	sta w_s+1
+	lda #^SND_POOL_BASE
+	sta w_s+2
+	bra ext
+:	dex
+	clc
+	lda pb_a0,x
+	adc pb_l0,x
+	sta w_s
+	lda pb_a1,x
+	adc pb_l1,x
+	sta w_s+1
+	lda pb_a2,x
+	adc #0
+	sta w_s+2
+ext:	ldy w_j			; window end: block j (or the pool end)
+	cpy pb_n
+	bne :+
+	lda #<SND_POOL_END
+	sta w_lim
+	lda #>SND_POOL_END
+	sta w_lim+1
+	lda #^SND_POOL_END
+	sta w_lim+2
+	bra gap
+:	lda pb_a0,y
+	sta w_lim
+	lda pb_a1,y
+	sta w_lim+1
+	lda pb_a2,y
+	sta w_lim+2
+gap:	clc			; start + size <= end?
+	lda w_s
+	adc pr_size
+	sta pr_a
+	lda w_s+1
+	adc pr_size+1
+	sta pr_a+1
+	lda w_s+2
+	adc #0
+	sta pr_a+2
+	lda w_lim+2
+	cmp pr_a+2
+	bcc nofit
+	bne fits
+	lda w_lim+1
+	cmp pr_a+1
+	bcc nofit
+	bne fits
+	lda w_lim
+	cmp pr_a
+	bcc nofit
+fits:	lda b_i
+	cmp #$FF
+	beq take
+.ifdef SND_TEST_MRU		; failing control of the LRU check: prefer the most recently used window
+	lda b_c+2
+	cmp w_c+2
+	bcc take
+	jne nexti
+	lda b_c+1
+	cmp w_c+1
+	bcc take
+	jne nexti
+	lda b_c
+	cmp w_c
+	bcc take
+	bra nexti
+.else
+	lda w_c+2		; strictly older than the best so far?
+	cmp b_c+2
+	bcc take
+	jne nexti
+	lda w_c+1
+	cmp b_c+1
+	bcc take
+	jne nexti
+	lda w_c
+	cmp b_c
+	bcc take
+	bra nexti
+.endif
+take:	lda w_i
+	sta b_i
+	lda w_j
+	sta b_j
+	ldx #2
+:	lda w_s,x
+	sta b_s,x
+	lda w_c,x
+	sta b_c,x
+	dex
+	bpl :-
+	bra nexti
+nofit:	ldy w_j
+	cpy pb_n
+	beq nexti		; nothing left to evict
+	lda pr_pre
+	bne nexti		; a preload evicts nothing
+	lda pb_pin,y
+	bne nexti
+	clc			; cost := max(cost, use + 1)
+	lda pb_u0,y
+	adc #1
+	sta pr_a
+	lda pb_u1,y
+	adc #0
+	sta pr_a+1
+	lda #0
+	adc #0
+	sta pr_a+2
+	cmp w_c+2
+	bcc :+
+	bne more
+	lda pr_a+1
+	cmp w_c+1
+	bcc :+
+	bne more
+	lda pr_a
+	cmp w_c
+	bcc :+
+more:	lda pr_a
+	sta w_c
+	lda pr_a+1
+	sta w_c+1
+	lda pr_a+2
+	sta w_c+2
+:	inc w_j
+	jmp ext
+nexti:	ldx w_i
+	inx
+	cpx pb_n
+	beq :+
+	bcs done
+:	jmp win
+done:	lda b_i
+	cmp #$FF
+	beq no
+	; the table must have room: n - evicted < NB
+	sec
+	lda b_j
+	sbc b_i
+	sta w_c			; (evicted count)
+	sec
+	lda pb_n
+	sbc w_c
+	cmp #NB
+	bcs no
+	; evict blocks b_i .. b_j - 1
+	ldx b_i
+:	cpx b_j
+	beq :+
+.ifdef SND_LOG
+	phx
+	stx pr_i
+	lda #3
+	jsr log_pool
+	plx
+.endif
+	inx
+	bra :-
+:	ldx b_j			; move blocks b_j .. n - 1 down to b_i ..
+	ldy b_i
+mv:	cpx pb_n
+	beq :+
+	jsr copy_xy
+	inx
+	iny
+	bra mv
+:	sty pb_n
+	lda b_i
+	sta pr_i
+	lda b_s
+	sta pr_a
+	lda b_s+1
+	sta pr_a+1
+	lda b_s+2
+	sta pr_a+2
+	clc
+	rts
+no:	sec
+	rts
+.endproc
+
+; block X -> block Y (all fields)
+.proc copy_xy
+	lda pb_res,x
+	sta pb_res,y
+	lda pb_a0,x
+	sta pb_a0,y
+	lda pb_a1,x
+	sta pb_a1,y
+	lda pb_a2,x
+	sta pb_a2,y
+	lda pb_l0,x
+	sta pb_l0,y
+	lda pb_l1,x
+	sta pb_l1,y
+	lda pb_u0,x
+	sta pb_u0,y
+	lda pb_u1,x
+	sta pb_u1,y
+	rts
+.endproc
+
+; new block at pr_i: pr_res, pr_a, pr_size (blocks pr_i .. n - 1 move up)
+.proc insert
+	ldx pb_n
+	ldy pb_n
+:	cpx pr_i
+	beq :+
+	dex
+	jsr copy_xy
+	dey
+	bra :-
+:	inc pb_n
+	ldx pr_i
+	lda pr_res
+	sta pb_res,x
+	lda pr_a
+	sta pb_a0,x
+	lda pr_a+1
+	sta pb_a1,x
+	lda pr_a+2
+	sta pb_a2,x
+	lda pr_size
+	sta pb_l0,x
+	lda pr_size+1
+	sta pb_l1,x
+	rts
+.endproc
+
+; DMA: pr_size bytes from the image (pr_off, 28-bit) to chip RAM pr_a
+.proc copy
+	lda pr_size
+	sta sdma_cnt
+	lda pr_size+1
+	sta sdma_cnt+1
+	lda pr_off
+	sta sdma_src
+	lda pr_off+1
+	sta sdma_src+1
+	lda pr_off+2
+	and #$0F
+	sta sdma_src+2
+	lda pr_off+3		; megabyte: address bits 20-27
+	asl
+	asl
+	asl
+	asl
+	sta sdma_smb
+	lda pr_off+2
+	lsr
+	lsr
+	lsr
+	lsr
+	ora sdma_smb
+	sta sdma_smb
+	lda pr_a
+	sta sdma_dst
+	lda pr_a+1
+	sta sdma_dst+1
+	lda pr_a+2
+	and #$0F
+	sta sdma_dst+2
+	lda pr_a+2
+	lsr
+	lsr
+	lsr
+	lsr
+	sta sdma_dmb
+	lda #0
+	sta $D702		; list in bank 0 (this write clears $D704)
+	sta $D704		; MB 0
+	lda #>sdma
+	sta $D701
+	lda #<sdma
+	sta $D705		; enhanced job; the CPU waits until it is done
+	rts
+.endproc
+
+.ifdef SND_LOG
+; pool record: A = op (1 hit, 2 copy, 3 evict, 4 no room, 5 preload copy, 6 preload hit, 7 preload
+; no room, 9 bad resource), block pr_i (ops 1, 2, 3, 5, 6) else pr_res only
+.proc log_pool
+	sta snd_lrec+3
+	lda #8
+	sta snd_lrec+2
+	ldx #4
+	lda #0
+:	sta snd_lrec,x
+	inx
+	cpx #16
+	bne :-
+	lda pr_res
+	sta snd_lrec+4
+	lda snd_lrec+3
+	cmp #4
+	beq out
+	cmp #7
+	beq out
+	cmp #9
+	beq out
+	ldx pr_i
+	lda pb_res,x
+	sta snd_lrec+4
+	lda pb_a0,x
+	sta snd_lrec+5
+	lda pb_a1,x
+	sta snd_lrec+6
+	lda pb_a2,x
+	sta snd_lrec+7
+	lda pb_l0,x
+	sta snd_lrec+8
+	lda pb_l1,x
+	sta snd_lrec+9
+	lda pb_u0,x
+	sta snd_lrec+10
+	lda pb_u1,x
+	sta snd_lrec+11
+out:	lda pb_n
+	sta snd_lrec+12
+	phx
+	phy
+	jsr snd_log
+	ply
+	plx
+	rts
+.endproc
+.endif
+
+.segment "DATA"
+sdma:		.byte $0B		; F018B list
+		.byte $80
+sdma_smb:	.byte 0
+		.byte $81
+sdma_dmb:	.byte 0
+		.byte $00
+		.byte $00		; copy
+sdma_cnt:	.word 0
+sdma_src:	.byte 0, 0, 0
+sdma_dst:	.byte 0, 0, 0
+		.byte 0			; command high byte
+		.word 0			; modulo
