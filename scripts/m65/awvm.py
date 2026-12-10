@@ -318,9 +318,15 @@ def render(vm, data, path, rate):
     ch = [None] * 4
     cache = {}
 
+    missing = set()
+
     def smp(rn):
         if rn not in cache:
             d = data.res(rn)
+            if d is None or len(d) < 8:
+                missing.add(rn)
+                cache[rn] = None
+                return None
             ln, lp = struct.unpack('>HH', d[0:4])
             body = [b - 256 if b > 127 else b for b in d[8:]]
             cache[rn] = (body, ln * 2, lp * 2)
@@ -336,6 +342,8 @@ def render(vm, data, path, rate):
                 if vol == 0:
                     ch[c] = None
                     continue
+                if smp(rn) is None:
+                    continue
                 body, ln, lp = smp(rn)
                 ch[c] = [body, ln, lp, 0.0, SFX_HZ[fr] / rate, vol]
             elif e[1] == 'mstop':
@@ -345,6 +353,8 @@ def render(vm, data, path, rate):
                     ch[e[2]][5] = e[3]
             elif e[1] == 'mnote':
                 _, _, c, rn, hz, vol = e[:6]
+                if smp(rn) is None:
+                    continue
                 body, ln, lp = smp(rn)
                 ch[c] = [body, ln, lp, 0.0, hz / rate, vol]
         s = 0
@@ -367,6 +377,8 @@ def render(vm, data, path, rate):
             s += body[ip] * vol
             k[3] += inc
         out[i] = max(-32768, min(32767, s * 2))
+    if missing:
+        print('render: resources without data (skipped):', sorted(missing))
     w = wave.open(path, 'wb')
     w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
     w.writeframes(struct.pack('<%dh' % n, *out))

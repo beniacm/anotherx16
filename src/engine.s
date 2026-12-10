@@ -251,7 +251,7 @@ STARTING_PART = 0
         jsr set_vera_page   ; set the VERA page to the display_page
 
         ; 60Hz wait
-.if .not .defined(TARGET_M65) .or .defined(M65_NOPACE)
+.if (.not .defined(TARGET_M65)) .or .defined(M65_NOPACE)
         lda frame_early ; if interrupt has not been triggered then wait
         beq no_wait
         WAIT_INT ; target 30fps

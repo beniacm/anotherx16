@@ -6,7 +6,10 @@
 ; engine describe it, e.g. rawgl's Script::op_updateDisplay: pause = slices * 1000 / 50 - elapsed, then
 ; the time stamp is taken after the sleep). The X16 build has no such wait (30 fps cap, otherwise as fast
 ; as the CPU). This build counts 20 ms slices with CIA1 timer A and waits before the flip; while waiting
-; it keeps feeding the sound FIFO (update_audio). M65_NOPACE=1 keeps the X16 behaviour (control).
+; it keeps feeding the sound FIFO (update_audio). The flip itself waits for the next VSYNC (no picture
+; shows two pages); that alignment does not add up: a frame ready in time sets the next deadline from
+; its own deadline, an overrun from the actual time, as the original does. M65_NOPACE=1 keeps the X16
+; behaviour (control); M65_FLIP_ASYNC=1 flips at the deadline without the VSYNC alignment.
 ;
 ; Slice clock: CIA1 timer A, continuous, latch CIA_LATCH_NTSC_50 = 20415 -> period 20416 ticks of the
 ; measured CIA rate 1,020,783 Hz (NTSC raster, m65hw.inc) = 20.0003 ms. Its interrupt is taken in the
@@ -26,7 +29,7 @@
 .include "engine.inc"
 
 .export m65_blit, m65_slices, m65_pace_init
-.import update_audio
+.import update_audio, m65_irqcount
 .ifdef M65_TIMELOG
 .export m65_tl_push, m65_tl_pop, m65_tl_opcode
 .import opcode_execute
@@ -38,8 +41,14 @@ ENTRY = 8 + NCAT * 8
 
 .segment "M65BSS"
 m65_slices:	.res 2		; +1 per 20 ms (CIA1 timer A interrupt, irq65.s)
-last:		.res 2
-target:		.res 2
+last_s:		.res 2		; time stamp of the previous blit: slice counter
+last_ta:	.res 2		;   and CIA1 timer A
+dl_s:		.res 2		; deadline of this blit
+dl_ta:		.res 2
+ns:		.res 2		; now
+nta:		.res 2
+dtmp:		.res 1
+vs:		.res 1
 now:		.res 2
 req:		.res 1
 .ifdef M65_TIMELOG
@@ -65,8 +74,12 @@ TLP = $14			; 4-byte zero-page pointer (X16 r9/r10; the game does not use $02-$2
 .proc m65_pace_init
 	stz m65_slices
 	stz m65_slices+1
-	stz last
-	stz last+1
+	stz last_s
+	stz last_s+1
+	lda #<CIA_LATCH_NTSC_50
+	sta last_ta
+	lda #>CIA_LATCH_NTSC_50
+	sta last_ta+1
 	lda #<CIA_LATCH_NTSC_50
 	sta CIA1_TALO
 	lda #>CIA_LATCH_NTSC_50
@@ -103,15 +116,56 @@ TLP = $14			; 4-byte zero-page pointer (X16 r9/r10; the game does not use $02-$2
 	rts
 .endproc
 
-; now := slice counter (consistent read; the interrupt may move it between the two bytes)
-.proc read_now
-:	lda m65_slices+1
-	sta now+1
-	lda m65_slices
-	sta now
+
+; (ns, nta) := slice counter and CIA1 timer A, consistent: the timer interrupt is enabled, so a wrap
+; between the reads moves the slice counter before the check
+.proc read_fine
+:	lda m65_slices
+	sta ns
 	lda m65_slices+1
-	cmp now+1
+	sta ns+1
+	lda CIA1_TALO
+	sta nta
+	lda CIA1_TAHI
+	sta nta+1
+	lda m65_slices
+	cmp ns
 	bne :-
+	rts
+.endproc
+
+; carry set when (ns, nta) is at or after (dl_s, dl_ta); timer A counts down
+.proc past_deadline
+	sec
+	lda ns
+	sbc dl_s
+	sta dtmp
+	lda ns+1
+	sbc dl_s+1
+	bmi before		; slice counter behind the deadline's
+	ora dtmp
+	bne after		; ahead
+	lda dl_ta		; same slice: past when nta <= dl_ta
+	cmp nta
+	lda dl_ta+1
+	sbc nta+1
+	bcs after
+before:	clc
+	rts
+after:	sec
+	rts
+.endproc
+
+; the sound mixer while waiting
+.proc feed
+.ifdef M65_TIMELOG
+	lda #5
+	jsr m65_tl_push
+.endif
+	jsr update_audio
+.ifdef M65_TIMELOG
+	jsr m65_tl_pop
+.endif
 	rts
 .endproc
 
@@ -125,34 +179,56 @@ TLP = $14			; 4-byte zero-page pointer (X16 r9/r10; the game does not use $02-$2
 	lda #8
 	jsr m65_tl_push
 .endif
-	; target := last + req; wait until the slice counter reaches it, feeding the sound meanwhile
+	; deadline := (last_s + req, last_ta): req slices after the previous blit's time stamp, at the same
+	; point of the slice (the time is kept as slice counter + CIA timer A, 0.98 us resolution)
 	lda req
 	clc
-	adc last
-	sta target
-	lda last+1
+	adc last_s
+	sta dl_s
+	lda last_s+1
 	adc #0
-	sta target+1
-wait:	jsr read_now
-	sec
-	lda now
-	sbc target
-	lda now+1
-	sbc target+1
-	bpl done
-.ifdef M65_TIMELOG
-	lda #5
-	jsr m65_tl_push
+	sta dl_s+1
+	lda last_ta
+	sta dl_ta
+	lda last_ta+1
+	sta dl_ta+1
+	jsr read_fine
+	jsr past_deadline
+	bcc wait
+	; the frame work overran (or 0 slices): the original takes the time stamp now
+	lda ns
+	sta last_s
+	lda ns+1
+	sta last_s+1
+	lda nta
+	sta last_ta
+	lda nta+1
+	sta last_ta+1
+	bra align
+wait:	jsr feed
+	jsr read_fine
+	jsr past_deadline
+	bcc wait
+	; in time: the next deadline counts from this deadline (the VSYNC alignment below does not add up)
+	lda dl_s
+	sta last_s
+	lda dl_s+1
+	sta last_s+1
+	lda dl_ta
+	sta last_ta
+	lda dl_ta+1
+	sta last_ta+1
+align:
+.ifndef M65_FLIP_ASYNC
+	; the flip (palette, layer base) at the first VSYNC at or after the deadline: inside the vertical
+	; blanking, so that no picture shows two pages
+	lda m65_irqcount
+	sta vs
+:	jsr feed
+	lda m65_irqcount
+	cmp vs
+	beq :-
 .endif
-	jsr update_audio
-.ifdef M65_TIMELOG
-	jsr m65_tl_pop
-.endif
-	bra wait
-done:	lda now			; the time stamp for the next frame (rawgl: taken after the sleep)
-	sta last
-	lda now+1
-	sta last+1
 .ifdef M65_TIMELOG
 	jsr m65_tl_pop
 .endif
