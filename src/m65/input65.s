@@ -7,7 +7,7 @@
 ;     as its action key), read from the MEGA65 keyboard matrix ($D614 selects a column, $D613 reads it,
 ;     active low) and the dedicated cursor left / up keys ($D60F bits 0 / 1, active high; the matrix
 ;     shows them as right SHIFT + cursor right / down, which is filtered out);
-;   - joystick port 2 ($DC00 bits 0-4, active low: up, down, left, right, fire = B).
+;   - joystick ports 2 and 1 ($DC00 / $DC01 bits 0-4, active low: up, down, left, right, fire = B).
 ; GETIN takes typed keys from the MEGA65's ASCII key queue ($D610): letters as unshifted PETSCII ("C"
 ; and "S" are the game's code-screen and sound keys); RUN/STOP (code 3) leaves the game (m65_exit).
 
@@ -23,7 +23,9 @@ KEY_DIRECT = $D60F
 KM_PEEK    = $D613
 KM_SEL     = $D614
 CIA1_PRA   = $DC00
+CIA1_PRB   = $DC01
 CIA1_DDRA  = $DC02
+CIA1_DDRB  = $DC03
 
 .segment "M65BSS"
 j0:		.res 1		; SNES byte 0 being built (active high here, inverted at the end)
@@ -176,10 +178,12 @@ b:	lda #$80		; B
 	bne :+
 	lda #$10		; START
 	tsb j0
-:	; joystick port 2: $DC00 bits 0 up, 1 down, 2 left, 3 right, 4 fire (0 = pressed)
+:	; joystick ports 2 ($DC00) and 1 ($DC01): bits 0 up, 1 down, 2 left, 3 right, 4 fire (0 = pressed)
 	lda #$00
-	sta CIA1_DDRA		; port A input
+	sta CIA1_DDRA		; ports A and B input
+	sta CIA1_DDRB
 	lda CIA1_PRA
+	and CIA1_PRB
 	eor #$FF
 	sta col0		; (reused: 1 = pressed)
 	and #$01
