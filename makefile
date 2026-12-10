@@ -113,3 +113,8 @@ $(BIN) $(OBJDIR):
 
 clean:
 	rm -rf $(OBJDIR) $(OUT)
+
+# native MEGA65 port (stock MEGA65): its own rules, see m65n.mk
+ifeq ($(TARGET),m65n)
+include m65n.mk
+endif
