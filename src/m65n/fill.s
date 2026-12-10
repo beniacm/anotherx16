@@ -423,7 +423,7 @@ child:	jsr setzoom
 	sta dp
 	bcc :+
 	inc dp + 1
-:	; child at data offset (w & $7FFF) * 2: inside the window (6 KB from its start) or remap
+:	; child at data offset (w & $7FFF) * 2: inside the window (0..6 KB above its start) or remap
 	lda gw
 	asl
 	sta cp
@@ -432,6 +432,7 @@ child:	jsr setzoom
 	sta tt + 1
 	sec
 	sbc wb + 1
+	bcc remap               ; below the window base (no wrap-around: the data offset is 16-bit)
 	cmp #$18
 	bcs remap
 	adc #$60
@@ -503,6 +504,7 @@ child:	ldy #0
 	sta tt + 1
 	sec
 	sbc wb + 1
+	bcc remap               ; below the window base (no wrap-around: the data offset is 16-bit)
 	cmp #$18
 	bcs remap
 	adc #$60
