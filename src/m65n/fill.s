@@ -28,6 +28,7 @@
 .include "polygon.inc"
 .include "fill.inc"
 
+
 ; ---- hardware
 MULTA = $D770
 MULTB = $D774
@@ -375,10 +376,11 @@ grp:	and #$3F
 	lda cp + 1
 	adc #0
 	sta dp + 1
-child:	bit zf
-	bmi :+
-	jsr setzoom
-:	ldy #0
+	bit zf
+	bpl child
+	jmp group64
+child:	jsr setzoom
+	ldy #0
 	lda (dp),y
 	sta gw + 1
 	iny
@@ -420,6 +422,77 @@ child:	bit zf
 	inc dp + 1
 :	; child at data offset (w & $7FFF) * 2: inside the window (6 KB from its start) or remap
 	lda gw
+	asl
+	sta cp
+	lda gw + 1
+	rol
+	sta tt + 1
+	sec
+	sbc wb + 1
+	cmp #$18
+	bcs remap
+	adc #$60
+	sta cp + 1
+	jsr child1
+	bra next
+remap:	lda wb + 1
+	pha
+	lda tt + 1
+	sta wb + 1
+	jsr mapwin
+	lda #$60
+	sta cp + 1
+	jsr child1
+	pla
+	sta wb + 1
+	jsr mapwin
+next:	lda gcnt
+	beq done
+	dec gcnt
+	jmp child
+done:	rts
+.endproc
+
+; the same child loop for zoom 64 (no multiplier)
+.proc group64
+child:	ldy #0
+	lda (dp),y
+	sta gw + 1
+	iny
+	lda (dp),y
+	sta gw
+	iny
+	lda (dp),y
+	clc
+	adc gx
+	sta sh_x
+	lda gx + 1
+	adc #0
+	sta sh_x + 1
+	iny
+	lda (dp),y
+	clc
+	adc gy
+	sta sh_y
+	lda gy + 1
+	adc #0
+	sta sh_y + 1
+	lda #$FF
+	ldx #4
+	bit gw + 1
+	bpl :+
+	iny
+	lda (dp),y
+	and #$7F
+	ldx #6
+:	sta sh_col
+	txa
+	clc
+	adc dp
+	sta dp
+	bcc :+
+	inc dp + 1
+:	lda gw
 	asl
 	sta cp
 	lda gw + 1
@@ -506,7 +579,17 @@ sub:	and #$3F
 	sta nv
 	bit zf
 	bpl zhdr
+	cmp #4                  ; single pixel: 4 vertices, bbw 0, bbh 1 (raw bytes at zoom 64)
+	bne :+
 	ldy #1
+	lda (cp),y
+	bne :+
+	iny
+	lda (cp),y
+	cmp #1
+	bne :+
+	jmp point
+:	ldy #1
 	lda (cp),y
 	sta bw
 	iny
@@ -515,15 +598,7 @@ sub:	and #$3F
 	ldx #0
 	stx bw + 1
 	stx bh + 1
-	lda nv                  ; single pixel: bbw 0, bbh 1, 4 vertices
-	cmp #4
-	bne cull
-	lda bw
-	bne cull
-	lda bh
-	cmp #1
-	bne cull
-	jmp point
+	bra cull
 zhdr:	jsr setzoom
 	ldy #1
 	lda (cp),y

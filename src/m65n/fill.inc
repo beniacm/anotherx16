@@ -9,7 +9,8 @@
 ;       draw_page_base (zp, 3 bytes): 28-bit base of the target page (NCM layout, 256-aligned).
 ;   state B = 0, Z = 0, E set, MAP all unmapped, $01 = $35, interrupts may be on.
 ;   out A / X / Y clobbered, Z = 0, MAP all unmapped again. Uses zero page FILL_ZP .. FILL_ZP + $28.
-;   While it runs: MAP block 3 ($6000-$7FFF) = page 0's band, block 4 ($8000-$9FFF) = the target band;
+;   While it runs: MAP block 4 ($8000-$9FFF) = the target band, block 3 ($6000-$7FFF) = a window on the
+;   shape data (page 0's band while a copy-mode polygon is drawn; low-half megabyte $FF for poly2);
 ;   Z is not 0 for stretches (row counter), so an interrupt handler must save / set / restore Z itself
 ;   if it uses (zp) / STZ. Code is self-modifying (FILLCODE must be RAM).
 .ifndef fill_inc

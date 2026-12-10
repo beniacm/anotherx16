@@ -2,7 +2,7 @@
 ; Part of the MEGA65 port of AnotherX16; GPL-3.0-or-later (see LICENSE).
 ;
 ; Loads FILLTEST.BIN (scripts/m65n/fillpack.py: blocks of capshape.py) from the card root into attic RAM
-; ($8000000) and for every frame block: poly1 -> $10000, poly2 -> colour RAM $FF80400; then four runs of
+; ($8000000) and for every frame block: poly1 -> POLY1_BASE, poly2 -> colour RAM POLY2_BASE; then runs of
 ; the block's call list (shapes through draw_shape, page selects, fills, page copies), each from the
 ; block's four pages ($40000 / $47D00 / $4FA00 / $57700) and timed with CIA1 (timer A + B chained,
 ; 32 bits of phi2 ticks):
@@ -11,15 +11,18 @@
 ;   so that no DMA job crosses a megabyte: the DMA address does not carry into the megabyte number)
 ;   run 4: parse + segment set-up, no rows
 ; Results: $1A00 + 32 * n + 4 * run = ticks (u32); $1F00 frames done, $1F10 = $A5 when finished,
-; $1F11 = 1 if the load failed. Interrupts are off (SEI) during the runs.
+; $1F11 = 1 if the load failed. Interrupts are off (SEI) during the runs. Built with -D IRQTEST=1, CIA2
+; timer A raises an NMI every 50 us all the time; its handler saves A X Y Z, sets Z = 0, scrambles the
+; registers and flags, restores them (the interface's rule); NMI count at $1F12 (16 bits).
 .setcpu "4510"
 .include "polygon.inc"
 .include "fill.inc"
 
-.export POLY1_BASE, POLY2_BASE, PAGE0_BASE
+.export POLY1_BASE, POLY2_BASE, PAGE0_BASE   ; (the engine exports them from its layout; values of 2026-12-11)
 POLY1_BASE = $10000
-POLY2_BASE = $FF80400
+POLY2_BASE = $FF80C00
 PAGE0_BASE = $40000
+
 ATTIC      = $8000000
 RESULTS    = $8500000
 TIMES      = $1A00
@@ -94,6 +97,26 @@ loaded:	sei
 	sta $01
 	lda #65
 	sta $00
+.ifdef IRQTEST
+	lda #<nmi
+	sta $FFFA
+	lda #>nmi
+	sta $FFFB
+	lda #0
+	sta FLAGS + $12
+	sta FLAGS + $13
+	lda #$7F
+	sta $DD0D
+	lda $DD0D
+	lda #50
+	sta $DD04
+	lda #0
+	sta $DD05
+	lda #$81                ; timer A interrupt on
+	sta $DD0D
+	lda #$11                ; start, continuous
+	sta $DD0E
+.endif
 	; file header -> hdr (256 bytes): 'FT', frame count, 0, then u32 block offsets
 	lda #<ATTIC
 	sta sa
@@ -150,7 +173,7 @@ fr_loop:
 	lda #32
 	ldx #0
 	jsr dmacopy
-	; poly1 (65536 bytes at +128032) -> $10000, poly2 (25600 at +193568) -> $FF80400
+	; poly1 (65536 bytes at +128032) -> POLY1_BASE, poly2 (25600 at +193568) -> POLY2_BASE
 	ldx #1
 	jsr sa_bp
 	lda #<POLY1_BASE
@@ -260,6 +283,30 @@ finish:	lda #$A5
 :	bra :-
 
 testmode: .byte $00, $80, $40, $00, $20
+
+.ifdef IRQTEST
+nmi:	pha
+	phx
+	phy
+	phz
+	ldz #0
+	lda $DD0D               ; acknowledge
+	inc FLAGS + $12
+	bne :+
+	inc FLAGS + $13
+:	lda #$55
+	ldx #$AA
+	ldy #$33
+	ldz #$77
+	sec
+	sed
+	cld
+	plz
+	ply
+	plx
+	pla
+	rti
+.endif
 
 stub:	rts
 
