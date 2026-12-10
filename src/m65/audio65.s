@@ -18,7 +18,7 @@
 ;     resource 0 with delay <> 0 sets the delay; both 0 stop the music. At the last order the music
 ;     stops and all channels fall silent (raw's SfxPlayer).
 ; Mixing: no interpolation; volume = sample x volume / 64; channels 0 + 3 left, 1 + 2 right (the
-; original's Amiga assignment), 16-bit stereo.
+; original's Amiga assignment) as 16-bit stereo, or all four as 16-bit mono (M65_MONO=1).
 ; Where: in the 20 ms slice interrupt (irq65.s -> m65_audio_tick): every tick mixes one slice of
 ; output frames (16.8 accumulator, 0.2 % below VERA's drain rate) plus a top-up while VERA's FIFO-low
 ; flag is set, so the FIFO is fed whatever the game does (pacing waits, long frames, loads). The
@@ -41,6 +41,7 @@ NCH = 4
 P  = $18			; 4-byte pointer used by the mixer (interrupt) (X16 r11 / r12: unused by the game)
 M  = $1C			; 4-byte pointer used by the sequencer (interrupt)
 Q  = $06			; 4-byte pointer used in the main program (X16 r2 / r3)
+FR = $0C			; 2-byte position fraction of the channel being mixed (X16 r5, interrupt)
 RT = $0A			; 2-byte pointer into the resource table (X16 r4)
 BANK1_PHYS = BANKRAM_PHYS + $2000	; resource pointers count from the start of RAM bank 1
 
@@ -72,7 +73,7 @@ ch_x0:		.res NCH	; end address = base + length (+ loop length)
 ch_x1:		.res NCH
 ch_x2:		.res NCH
 chunk:		.res 1		; frames in this chunk (1..CHUNK)
-mixer_zero:	.res 1		; stays 0: the sample of a silent channel
+mixc:		.res 1		; channel being mixed
 tick_frac:	.res 1
 nframes:	.res 2
 ; music
@@ -132,12 +133,21 @@ sfx_step:	.faraddr M65_SFX_STEP_TABLE
 	bne done
 	lda #$80
 	sta VERA::PCM::CTRL	; FIFO reset
-	lda #$30 | 12		; 16 bit stereo, volume 12 (upstream's level)
+.ifdef M65_MONO
+	lda #$20 | 12		; 16 bit mono, volume 12 (upstream's level)
+.else
+	lda #$30 | 12		; 16 bit stereo, volume 12
+.endif
 	sta VERA::PCM::CTRL
 	stz VERA::PCM::RATE
 	; prefill: half the FIFO with silence, then start the rate
+.ifdef M65_MONO
+	ldx #0			; 2048 bytes = 1024 frames
+	ldy #8
+.else
 	ldx #0			; 2048 bytes = 512 frames
 	ldy #8
+.endif
 :	stz VERA::PCM::DATA
 	dex
 	bne :-
@@ -145,11 +155,6 @@ sfx_step:	.faraddr M65_SFX_STEP_TABLE
 	bne :-
 	lda #M65_PCM_RATE_REG
 	sta VERA::PCM::RATE
-	ldx #NCH - 1		; volume tables 0 (a silent channel reads their entry 0)
-:	lda #0
-	jsr set_vol
-	dex
-	bpl :-
 	inc pcm_ready
 done:	plp
 	rts
@@ -594,138 +599,6 @@ hi2:	sta vt_hi,y
 ; --------------------------------------------------------------------------------------------
 ; interrupt part: one slice of output frames (called from the slice interrupt, Z = 0)
 ; --------------------------------------------------------------------------------------------
-
-; ---- mixer macros ------------------------------------------------------------------------------
-PA = $18			; channel A pointer (4 bytes; interrupt) (X16 r11 / r12)
-PB = $02			; channel B pointer (4 bytes; interrupt; the boot code's pointer, free afterwards)
-FA = $1C			; fractions (2 + 2; shared with M, which the row code uses between the passes)
-FB = $1E
-ZA = $0C			; sample index within the page
-ZB = $0D
-T0 = $0E			; the side's sum
-T1 = $0F
-
-; position += step; at the end page go to chk (it returns to cont)
-.macro ADVANCE PZ, ZZ, FZ, s0, s1, si, ep, chk, cont
-.local nc
-	clc
-	lda FZ
-s0:	adc #0
-	sta FZ
-	lda FZ+1
-s1:	adc #0
-	sta FZ+1
-	lda ZZ
-si:	adc #0
-	sta ZZ
-	bcc nc
-	inc PZ+1
-	bne nc
-	inc PZ+2
-nc:	lda PZ+1
-ep:	cmp #0
-	jeq chk
-cont:
-.endmacro
-
-; channel c at its end page: (PZ+2, PZ+1, ZZ) >= end -> loop back by the loop length, or off (silent)
-.macro CHECK c, PZ, ZZ, s0, s1, si, ep, cont
-.local at_end, off
-	lda PZ+2
-	cmp ch_x2+c
-	jcc cont
-	bne at_end
-	lda ZZ
-	cmp ch_x0+c
-	jcc cont
-at_end:	lda ch_l0+c
-	ora ch_l1+c
-	beq off
-	sec
-	lda ZZ
-	sbc ch_l0+c
-	sta ZZ
-	lda PZ+1
-	sbc ch_l1+c
-	sta PZ+1
-	lda PZ+2
-	sbc #0
-	sta PZ+2
-	jmp cont
-off:	lda #0
-	sta ch_on+c
-	SILENT PZ, ZZ, s0, s1, si, ep
-	jmp cont
-.endmacro
-
-; point a pass channel at a zero byte with step 0 (contributes 0: every table has 0 at index 0)
-.macro SILENT PZ, ZZ, s0, s1, si, ep
-	lda #0
-	sta s0+1
-	sta s1+1
-	sta si+1
-	sta PZ
-	sta PZ+2
-	sta PZ+3
-	lda #>mixer_zero
-	sta PZ+1
-	lda #<mixer_zero
-	sta ZZ
-	lda #$FE		; never the page of mixer_zero
-	sta ep+1
-.endmacro
-
-.macro SETUP_CH c, PZ, ZZ, FZ, vl, vh, s0, s1, si, ep
-.local silent, done
-	lda #>vt_lo + c
-	sta vl+2
-	lda #>vt_hi + c
-	sta vh+2
-	lda ch_on+c
-	beq silent
-	lda ch_sf0+c
-	sta s0+1
-	lda ch_sf1+c
-	sta s1+1
-	lda ch_si+c
-	sta si+1
-	lda ch_x1+c
-	sta ep+1
-	lda #0
-	sta PZ
-	sta PZ+3
-	lda ch_c1+c
-	sta PZ+1
-	lda ch_c2+c
-	sta PZ+2
-	lda ch_c0+c
-	sta ZZ
-	lda ch_pf0+c
-	sta FZ
-	lda ch_pf1+c
-	sta FZ+1
-	bra done
-silent:	SILENT PZ, ZZ, s0, s1, si, ep
-done:
-.endmacro
-
-.macro STORE_CH c, PZ, ZZ, FZ
-.local skip
-	lda ch_on+c
-	beq skip
-	lda ZZ
-	sta ch_c0+c
-	lda PZ+1
-	sta ch_c1+c
-	lda PZ+2
-	sta ch_c2+c
-	lda FZ
-	sta ch_pf0+c
-	lda FZ+1
-	sta ch_pf1+c
-skip:
-.endmacro
-
 CHUNK = 192
 
 .proc m65_audio_tick
@@ -792,18 +665,50 @@ size:	; chunk := min(nframes, CHUNK, frames to the next row)
 	cmp chunk
 	bcs clear
 	sta chunk
-clear:	; left = channels 0 + 3 into the chunk buffer, then right = 1 + 2 with the FIFO writes
-	SETUP_CH 0, PA, ZA, FA, l_vla, l_vha, l_sa0, l_sa1, l_sai, l_ea
-	SETUP_CH 3, PB, ZB, FB, l_vlb, l_vhb, l_sb0, l_sb1, l_sbi, l_eb
-	jsr pass_left
-	STORE_CH 0, PA, ZA, FA
-	STORE_CH 3, PB, ZB, FB
-	SETUP_CH 1, PA, ZA, FA, r_vla, r_vha, r_sa0, r_sa1, r_sai, r_ea
-	SETUP_CH 2, PB, ZB, FB, r_vlb, r_vhb, r_sb0, r_sb1, r_sbi, r_eb
-	jsr pass_right
-	STORE_CH 1, PA, ZA, FA
-	STORE_CH 2, PB, ZB, FB
-	ldz #0
+clear:	ldx chunk
+	dex
+:	stz BUF_LL,x		; (Z = 0)
+	stz BUF_LH,x
+	stz BUF_RL,x
+	stz BUF_RH,x
+	dex
+	cpx #$FF
+	bne :-
+	ldx #0
+chan:	lda ch_on,x
+	beq :+
+	jsr mix_channel
+:	inx
+	cpx #NCH
+	bne chan
+	; out to the FIFO
+	ldy #0
+out:
+.ifdef M65_MONO
+	clc
+	lda BUF_LL,y
+	adc BUF_RL,y
+	sta VERA::PCM::DATA
+	lda BUF_LH,y
+	adc BUF_RH,y
+	sta VERA::PCM::DATA
+.else
+	lda BUF_LL,y		; x 2: each side carries two channels
+	asl
+	sta VERA::PCM::DATA
+	lda BUF_LH,y
+	rol
+	sta VERA::PCM::DATA
+	lda BUF_RL,y
+	asl
+	sta VERA::PCM::DATA
+	lda BUF_RH,y
+	rol
+	sta VERA::PCM::DATA
+.endif
+	iny
+	cpy chunk
+	bne out
 	; nframes -= chunk; row counter -= chunk
 	sec
 	lda nframes
@@ -822,81 +727,118 @@ clear:	; left = channels 0 + 3 into the chunk buffer, then right = 1 + 2 with th
 :	jmp next
 .endproc
 
-
-; ---- the two passes (interrupt): per frame both channels of a side, summed, x 2 -------------------
-; channel A: pointer PA (low byte 0, the sample index in ZA), fraction FA; channel B likewise.
-; Self-modified operands per chunk: volume table pages (vl / vh), step (s0 s1 si), end page (e).
-pass_left:
+; channel X over this chunk: buffer side by the channel (0, 3 left; 1, 2 right); keeps X; Z = 0 after
+.proc mix_channel
+	stx mixc
+	; self-modified operands: volume table page, buffer pages, step, end page
+	txa
+	clc
+	adc #>vt_lo
+	sta m_vlo+2
+	txa
+	clc
+	adc #>vt_hi
+	sta m_vhi+2
+	lda side_lo,x
+	sta m_al+2
+	sta m_sl+2
+	lda side_hi,x
+	sta m_ah+2
+	sta m_sh+2
+	lda ch_sf0,x
+	sta m_s0+1
+	lda ch_sf1,x
+	sta m_s1+1
+	lda ch_si,x
+	sta m_si+1
+	lda ch_x1,x
+	sta m_ep+1
+	; P = current address with its low byte in Z
+	stz P
+	lda ch_c1,x
+	sta P+1
+	lda ch_c2,x
+	sta P+2
+	lda ch_pf0,x
+	sta FR
+	lda ch_pf1,x
+	sta FR+1
+	lda ch_c0,x
+	taz
 	ldy #0
-lloop:	ldz ZA
-	.byte $EA, $B2, PA	; lda [PA],z
-	tax
-l_vla: lda vt_lo,x
-	sta T0
-l_vha: lda vt_hi,x
-	sta T1
-	ldz ZB
-	.byte $EA, $B2, PB	; lda [PB],z
+loop:	.byte $EA, $B2, P	; lda [P],z: the sample
 	tax
 	clc
-l_vlb: lda vt_lo,x
-	adc T0
-	sta T0
-l_vhb: lda vt_hi,x
-	adc T1
-	asl T0			; x 2: two channels per side
-	rol a
-	sta BUF_LH,y
-	lda T0
-	sta BUF_LL,y
-	ADVANCE PA, ZA, FA, l_sa0, l_sa1, l_sai, l_ea, lchka, lconta
-	ADVANCE PB, ZB, FB, l_sb0, l_sb1, l_sbi, l_eb, lchkb, lcontb
-	iny
+m_vlo:	lda vt_lo,x
+m_al:	adc BUF_LL,y
+m_sl:	sta BUF_LL,y
+m_vhi:	lda vt_hi,x
+m_ah:	adc BUF_LH,y
+m_sh:	sta BUF_LH,y
+	clc			; position += step (fraction in FR, integer in Z / P)
+	lda FR
+m_s0:	adc #0
+	sta FR
+	lda FR+1
+m_s1:	adc #0
+	sta FR+1
+	tza
+m_si:	adc #0
+	taz
+	bcc :+
+	inc P+1
+	bne :+
+	inc P+2
+:	lda P+1			; the end can only be in the end address's page
+m_ep:	cmp #0
+	beq check
+cont:	iny
 	cpy chunk
-	jne lloop
+	bne loop
+store:	ldx mixc
+	tza
+	sta ch_c0,x
+	lda P+1
+	sta ch_c1,x
+	lda P+2
+	sta ch_c2,x
+	lda FR
+	sta ch_pf0,x
+	lda FR+1
+	sta ch_pf1,x
+	ldz #0
 	rts
-lchka:	CHECK 0, PA, ZA, l_sa0, l_sa1, l_sai, l_ea, lconta
-lchkb:	CHECK 3, PB, ZB, l_sb0, l_sb1, l_sbi, l_eb, lcontb
+check:	; full compare: (P+2, P+1, Z) >= end?
+	ldx mixc
+	lda P+2
+	cmp ch_x2,x
+	bcc cont
+	bne at_end
+	tza
+	cmp ch_x0,x
+	bcc cont
+at_end:	lda ch_l0,x
+	ora ch_l1,x
+	beq off
+	; loop: address -= loop length
+	sec
+	tza
+	sbc ch_l0,x
+	taz
+	lda P+1
+	sbc ch_l1,x
+	sta P+1
+	lda P+2
+	sbc #0
+	sta P+2
+	bra cont
+off:	lda #0			; (Z <> 0 here: no STZ)
+	sta ch_on,x
+	bra store
+.endproc
 
-
-pass_right:
-	ldy #0
-rloop:	ldz ZA
-	.byte $EA, $B2, PA
-	tax
-r_vla: lda vt_lo,x
-	sta T0
-r_vha: lda vt_hi,x
-	sta T1
-	lda BUF_LL,y		; left, low byte (the FIFO writes are spread over the frame: each is posted,
-	sta VERA::PCM::DATA	; and VERA's 516 ns gap between accesses passes in the computation)
-	ldz ZB
-	.byte $EA, $B2, PB
-	tax
-	clc
-r_vlb: lda vt_lo,x
-	adc T0
-	sta T0
-r_vhb: lda vt_hi,x
-	adc T1
-	asl T0
-	rol a
-	sta T1
-	lda BUF_LH,y		; left, high byte
-	sta VERA::PCM::DATA
-	ADVANCE PA, ZA, FA, r_sa0, r_sa1, r_sai, r_ea, rchka, rconta
-	lda T0			; right, low byte
-	sta VERA::PCM::DATA
-	ADVANCE PB, ZB, FB, r_sb0, r_sb1, r_sbi, r_eb, rchkb, rcontb
-	lda T1			; right, high byte
-	sta VERA::PCM::DATA
-	iny
-	cpy chunk
-	jne rloop
-	rts
-rchka:	CHECK 1, PA, ZA, r_sa0, r_sa1, r_sai, r_ea, rconta
-rchkb:	CHECK 2, PB, ZB, r_sb0, r_sb1, r_sbi, r_eb, rcontb
-
+side_lo:	.byte >BUF_LL, >BUF_RL, >BUF_RL, >BUF_LL
+side_hi:	.byte >BUF_LH, >BUF_RH, >BUF_RH, >BUF_LH
 
 
 ; one module row (interrupt)
