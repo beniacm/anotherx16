@@ -794,24 +794,6 @@ copy:	; copy polygons: block 3 follows page 0's bands (megabyte 0) during the wa
 
 ; ======================================================================== the edge walk
 .proc walk
-.ifdef FILLTEST
-	bit fill_test           ; test: no pixel writes -> jump over the inline solid writer
-	bpl :+
-	lda #$4C
-	sta sfl
-	lda #<sfladd
-	sta sfl + 1
-	lda #>sfladd
-	sta sfl + 2
-	bra :++
-:	lda sflorg
-	sta sfl
-	lda sflorg + 1
-	sta sfl + 1
-	lda sflorg + 2
-	sta sfl + 2
-:
-.endif
 	ldx mode                ; the span writers of this colour mode
 	lda wab_lo,x
 	sta f_jab + 1
@@ -931,22 +913,26 @@ seg:	lda vleft
 	sbc vxh,x
 	sta MULTA + 1
 	sta dxl + 1
+	tay
 	and #$80
 	beq :+
 	lda #$FF
 :	sta MULTA + 2
 	sta MULTA + 3
-	ldx dyl + 1
+	ldx dyl + 1             ; q for dyl (also used by the right edge when its dy is the same)
 	bne lbig
 	ldx dyl
 	lda q2l,x
 	sta MULTB
 	lda q2h,x
 	sta MULTB + 1
-	bra lmul
+	bra lq
 lbig:	lda dyl
 	jsr qbig
-lmul:	lda MULTO               ; left step -> s1 and the inline loop's immediates
+lq:	tya                     ; dx = 0: step 0, no product to read; the inline loop skips the add
+	ora dxl
+	beq lzero
+	lda MULTO               ; left step -> s1 and the inline loop's immediates
 	sta s1
 	sta g_a0 + 1
 	lda MULTO + 1
@@ -957,8 +943,30 @@ lmul:	lda MULTO               ; left step -> s1 and the inline loop's immediates
 	sta g_a2 + 1
 	lda MULTO + 3
 	sta s1 + 3
+	lda #$18                ; (CLC, LDA zp)
+	ldx #$A5
+	bra lpat
+lzero:	sta s1
+	sta s1 + 1
+	sta s1 + 2
+	sta s1 + 3
+	lda #$80                ; BRA slb
+	ldx #slb - (sla + 2)
+lpat:	sta sla
+	stx sla + 1
 	; right step: the same q when both dy are equal (the fast loop needs that anyway)
 	ldx #0
+	lda dyl
+	cmp hrem
+	bne :+
+	lda dyl + 1
+	cmp hrem + 1
+	bne :+
+	ldx #$80                ; equal dy: candidate for the fast loop
+:	stx fastok
+	lda dxr
+	ora dxr + 1
+	beq rzero
 	lda dxr
 	sta MULTA
 	lda dxr + 1
@@ -968,15 +976,9 @@ lmul:	lda MULTO               ; left step -> s1 and the inline loop's immediates
 	lda #$FF
 :	sta MULTA + 2
 	sta MULTA + 3
-	lda dyl
-	cmp hrem
-	bne rq
-	lda dyl + 1
-	cmp hrem + 1
-	bne rq
-	ldx #$80                ; equal dy: candidate for the fast loop
-	bra rmul
-rq:	lda hrem + 1
+	txa
+	bmi rmul
+	lda hrem + 1
 	bne rbig
 	ldy hrem
 	lda q2l,y
@@ -984,13 +986,10 @@ rq:	lda hrem + 1
 	lda q2h,y
 	sta MULTB + 1
 	bra rmul
-rbig:	phx
-	lda hrem
+rbig:	lda hrem
 	ldx hrem + 1
 	jsr qbig
-	plx
-rmul:	stx fastok
-	lda MULTO
+rmul:	lda MULTO
 	sta s2
 	sta g_b0 + 1
 	lda MULTO + 1
@@ -1001,6 +1000,17 @@ rmul:	stx fastok
 	sta g_b2 + 1
 	lda MULTO + 3
 	sta s2 + 3
+	lda #$18
+	ldx #$A5
+	bra rpat
+rzero:	sta s2
+	sta s2 + 1
+	sta s2 + 2
+	sta s2 + 3
+	lda #$80                ; BRA slc
+	ldx #slc - (slb + 2)
+rpat:	sta slb
+	stx slb + 1
 	; fractions: left $7FFF, right $8000 (c' form: $3FFF / $4000 below the x bit)
 	lda #$FF
 	sta c1
@@ -1166,9 +1176,7 @@ fast:	; R = min(hrem, 200 - hy) rows
 	lda #0                  ; inside 0..319: byte 3 is 0 (and stays 0)
 	sta c1 + 3
 	sta c2 + 3
-	bit fastok              ; solid and ordered on every row: the inline solid loop
-	bvc gen
-	lda mode
+	lda mode                ; solid: the inline solid loop
 	bne gen
 	jmp sfast
 gen:	; steps as immediates
@@ -1238,11 +1246,40 @@ fband:	phz
 	ldx #0
 	bra fnext
 
-sfast:	; ---- solid, every row inside 0..319 and ordered: the writer inline (steps set up in seg)
+sfast:	; ---- solid, every row inside 0..319: the writer inline (steps set up in seg); rows ordered by the
+	; bound -> sfl, else sfl2 (order test per row)
 	ldz a:tt
+	lda #<sfl
+	ldx #>sfl
+	bit fastok
+	bvs :+
+	lda #<sfl2
+	ldx #>sfl2
+:
+.ifdef FILLTEST
+	bit fill_test           ; test: no pixel writes
+	bpl :+
+	lda #<sfladd
+	ldx #>sfladd
+:
+.endif
+	sta slp + 1
+	stx slp + 2
+	jmp slp
+sfl2:	lda c1 + 2
+	cmp c2 + 2
+	bcc sfl
+	bne sba
+	lda c1 + 1
+	cmp c2 + 1
+	bcc sfl
+sba:
+	SOLROW c2, c1
+	jmp sfladd
 sfl:
 	SOLROW c1, c2
-sfladd:	clc
+sfladd:
+sla:	clc                     ; (patched to BRA slb when the left step is 0)
 	lda c1
 g_a0:	adc #0
 	sta c1
@@ -1252,7 +1289,7 @@ g_a1:	adc #0
 	lda c1 + 2
 g_a2:	adc #0
 	sta c1 + 2
-	clc
+slb:	clc                     ; (patched to BRA slc when the right step is 0)
 	lda c2
 g_b0:	adc #0
 	sta c2
@@ -1262,7 +1299,7 @@ g_b1:	adc #0
 	lda c2 + 2
 g_b2:	adc #0
 	sta c2 + 2
-	lda r8
+slc:	lda r8
 	clc
 	adc #8
 	sta r8
@@ -1270,7 +1307,7 @@ g_b2:	adc #0
 	bcs sband
 sfnext:	dez
 	beq :+
-	jmp sfl
+slp:	jmp sfl
 :	lda hy                  ; hy = 200: polygon done
 	cmp #200
 	bne :+
@@ -1790,9 +1827,6 @@ WRITER w_c_ba, c2, c1, HN_C, TN_C, fcl, fch, cur_c, rep_c, LA_N
 WRITER w_c_uu, u1, u2, HN_C, TN_C, fcl, fch, cur_c, rep_c, LA_N
 
 ; exit-slot state (initialised data in the code segment: no patch at start)
-.ifdef FILLTEST
-sflorg:	.byte $A4, c2 + 2, $24  ; first bytes of the inline solid writer (ldy c2+2 / bit ...)
-.endif
 vdn:	.byte 255         ; vertex high bytes 0..vdn-1 may be non-zero (BSS is not cleared: all at first)
 cxs:	.byte 160          ; slot of the solid block patched with RTS (160 = none: the dummy byte)
 cur_b:	.byte 160
