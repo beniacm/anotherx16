@@ -1,12 +1,20 @@
-# AnotherX16 for the MEGA65 (VERA extension)
+# AnotherX16 for the MEGA65
 
 This is a fork of [cosmicr/anotherx16](https://github.com/cosmicr/anotherx16), the X16 port of
-**Another World** (Out of This World). The default branch adds a port to the MEGA65's 45GS02 CPU for a
-MEGA65 core with a VERA-compatible video / sound extension (`make TARGET=m65`), with the game's original
-frame timing and its music. The game engine is upstream's; the X16 build (`make`) stays byte-identical to
-upstream's release v1.3. No game data is in this repository: you need the MS-DOS version's data files.
+**Another World** (Out of This World). It adds two MEGA65 versions on the default branch. No game data is
+in this repository: you need the MS-DOS version's data files.
 
-How to build, what hardware it needs, how to start it and how it differs from the X16: [M65.md](M65.md).
+## Native MEGA65 version (stock MEGA65 core, release 0.96 or later)
+`make TARGET=m65n`: the game on a stock MEGA65 with nothing added: 320 x 200 in 16 colours on the VIC-IV,
+sound on the MEGA65's audio DMA channels, the CPU at 40.5 MHz, the original's frame timing and its music.
+How to build, what goes on the SD card, how to start it, what was tested and how to report a problem:
+[NATIVE.md](NATIVE.md).
+
+## VERA build (MEGA65 core with a VERA-compatible extension)
+`make TARGET=m65`: the 45GS02 port for a MEGA65 core that carries a VERA-compatible video / sound extension.
+How to build, what hardware it needs and how it differs from the X16: [M65.md](M65.md).
+
+The X16 build (`make`) stays byte-identical to upstream's release v1.3.
 
 Upstream's README follows.
 

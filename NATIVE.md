@@ -18,9 +18,10 @@ No game data comes with it. You need your own copy of the MS-DOS version of Anot
 ## Start
 In BASIC 65: `MOUNT "ANOTHER.D81"`, then `DLOAD "ANOTHER"` and `RUN` (or `RUN "ANOTHER"`).
 The program reads the data files, unpacks them into attic RAM ("LOADING ...", "UNPACKING THE RESOURCES")
-and starts the game. In the Xemu emulator the game starts about 8 s after `RUN`; on a real machine the
-time depends on the SD card and is not measured yet. If a file is missing or does not match, the program
-says which one and returns to BASIC.
+and starts the game. In the Xemu emulator the game starts about 8 s after `RUN`. On the test board (see
+"Tested on") the code screen came 18 s after `RUN`, but that board's SD card is served by a Linux module
+over SPI and its attic RAM is DDR3: a stock MEGA65 reads its own card into HyperRAM, so its start-up time
+will differ. If a file is missing or does not match, the program says which one and returns to BASIC.
 
 ## The code screen
 The game starts as the original does, with its protection screen: "SELECT SYMBOLS CORRESPONDING TO THE
@@ -35,23 +36,44 @@ data in memory, the files on the card are not changed).
 - Keyboard: cursor keys (also the MEGA65's own left and up keys); action on SPACE, Z or ALT; RETURN
   (action / start); `S` sound on / off; `C` the game's code screen (codes for later levels).
 - Joystick in port 2 or port 1: directions, fire = action.
-- RUN/STOP leaves the game: the machine restarts as after the reset button (BASIC 65 banner).
+- RUN/STOP leaves the game. The exit is a machine reset through the hypervisor: the default disk image
+  (MEGA65.D81 on the SD card) is mounted again, so a card whose MEGA65.D81 starts a menu shows that menu,
+  otherwise the BASIC 65 banner.
+- RESTORE: a short tap does nothing (the game goes on). Holding it opens the MEGA65's freezer as for any
+  program; F3 there resumes the game (picture, sound and timing go on).
 
 ## Known limits
-- A few heavy frames are late: in Xemu (stock ROM 920413) 9 of the intro's 2,614 frames came at least
-  one 20 ms step late, at most 2 steps; the intro took 152.06 s instead of the original's 152.04 s.
+- A few heavy frames are late: of the intro's 2,614 frames, 9 in Xemu (stock ROM 920413) and 5 on the test
+  board (6 in NTSC) came at least one 20 ms step late, at most 2 steps; the intro took 152.06 s in Xemu
+  and 152.12 s on the board (NTSC 152.11 s) instead of the original's 152.04 s.
 - Only the MS-DOS data set of the archive.org item "another_world_pc" (MEMLIST.BIN of 2,940 bytes) was
   tested. Other MS-DOS data sets load (the loader only notes a different MEMLIST.BIN) but are untested.
 - PAL and NTSC: the game reads the video standard at start and times its 20 ms steps from the frame
-  length of either; NTSC was run in Xemu only.
+  length of either (PAL 864 x 624, NTSC 858 x 526 pixel-clock ticks at 27 MHz).
 - The slice clock counts frames with the CPU's frame counter $D7FA, which stock cores have from release
   0.96 on; older cores are not supported.
-- Not yet verified on real hardware: everything above was measured in Xemu. A first check on an FPGA board
-  that runs the MEGA65 core with its extensions switched off is planned. That check does not cover what
-  is specific to a stock machine: attic RAM is HyperRAM there (resource and sample copies, so the
-  late frames and the start-up time can differ), the SD card and the release bitstream itself.
-- Xemu itself shows two differences, which do not come from this build: the rightmost picture column is
-  half covered by the border, and red values are one step lower.
+- Xemu itself shows differences that do not come from this build: the rightmost picture column is half
+  covered by the border, red values are one step lower, and it ignores the VIC-III attribute bit for
+  16-colour characters (the build switches it off; on hardware it made the picture blink).
+
+## Tested on
+- Xemu with the stock MEGA65 ROM 920413: all checks (pictures, timing, sound, exit; see below).
+- One FPGA board (QMTech K325T) running the MEGA65 core with its extensions switched off, 40.5 MHz CPU:
+  pictures (two intro frames and the code screen against the reference, the rightmost column shown),
+  sound (music pitch, tempo, left / right channels, no clicks or dropouts) and timing (the intro's length,
+  the 14 music synchronisation points and game time against real time, PAL and NTSC).
+- NOT yet on a stock MEGA65 (R3 to R6 boards with HyperRAM as attic RAM). What may differ there: attic RAM
+  speed, so the start-up time, the loading of each part and the number of late frames; the SD card. The
+  picture, the sound and the timeline should not differ (same video, audio and CPU logic).
+
+## Reporting a problem
+Please open an issue on this fork's GitHub page with: the MEGA65 board (R3, R4, R5, R6), the core version
+(the MEGA65's start screen or the freezer's MEGAINFO page), PAL or NTSC, what you saw, and the status block
+of the run. To read the status block while the game still runs (it shows what the game counted: frames,
+late frames, the part), do not leave the game first: press MEGA + TAB (the MEGA65's Matrix Mode monitor),
+type `m200` RETURN and `m210` RETURN (the serial monitor's memory command), copy the two lines it prints
+(addresses 00000200 and 00000210), then MEGA + TAB again to go back. After RUN/STOP, BASIC overwrites
+part of $0200 as soon as you type, so read it before.
 
 ## Build
 - cc65 at git 79018fd42 (`ca65 --cpu 4510`; ca65 "V2.19 - Git 79018fd42"), GNU make, Python 3.
@@ -66,10 +88,11 @@ data in memory, the files on the card are not changed).
 
 ## How it was tested
 In Xemu with the stock MEGA65 ROM, against an independent reference renderer of the engine (Python,
-written from the public descriptions of the game's virtual machine). Pictures: a fixed list of frames of
+written from the public descriptions of the game's virtual machine), then on the board listed under
+"Tested on" (HDMI capture and the game's own time log). Pictures: a fixed list of frames of
 every part (intro, title, the first levels) compared pixel by pixel, 0 differences. Timing: the intro's
 length and the 14 music synchronisation points within 3 % of the original's. Sound: register-level logs
-of effects and music against a model of the player. Exit: RUN/STOP to the BASIC prompt.
+of effects and music against a model of the player. Exit: RUN/STOP resets the machine (default disk mounted again).
 
 ## Credits and licence
 - Another World (Out of This World) was created by Éric Chahi and published by Delphine Software in

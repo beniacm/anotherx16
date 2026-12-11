@@ -27,7 +27,9 @@ import sys
 
 import numpy as np
 
-AWREF_DIR = os.environ.get('AWREF_DIR', '/home/me/projects/mega65/ext/x16/aw65/native/ref/wt/scripts/m65n')
+AWREF_DIR = os.environ.get('AWREF_DIR', '')   # folder holding awref.py / awvm.py / compare.py (reference renderer)
+if not AWREF_DIR:
+    sys.exit('capshape.py: set AWREF_DIR to the folder of the reference renderer (awref.py)')
 sys.path.insert(0, AWREF_DIR)
 import awref  # noqa: E402
 import awvm  # noqa: E402
