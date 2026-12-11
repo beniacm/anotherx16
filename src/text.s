@@ -248,9 +248,15 @@
         .byte $01, $83, "         MUSIC AND SOUND EFFECTS", 0
         .byte $01, $84, " ", 0
         .byte $01, $85, "JEAN-FRANCOIS FREITAS", 0
+.ifdef TARGET_M65N ; (native MEGA65 build: its own platform credit, same ids and positions)
+        .byte $01, $86, "MEGA65 Version", 0
+        .byte $01, $87, "Based On X16 Version By", 0
+        .byte $01, $88, "Rainer De Temple", 0
+.else
         .byte $01, $86, "Commander X16", 0
         .byte $01, $87, "Version By", 0
         .byte $01, $88, "Rainer De Temple", 0
+.endif
         .byte $01, $8B, "       THEN PRESS FIRE", 0
         .byte $01, $8C, " PUT THE PADDLE ON THE UPPER LEFT CORNER", 0
         .byte $01, $8D, "PUT THE PADDLE IN CENTRAL POSITION", 0
