@@ -15,6 +15,13 @@ No game data comes with it. You need your own copy of the MS-DOS version of Anot
   of the card as the disk image, or into the root folder: the program looks in the card's current folder
   first, then in the root. Upper or lower case names both work.
 
+`python3 -I scripts/m65n/getdata.py <folder | archive | URL of an archive>` checks that your files are the
+supported release (size and SHA-256 of each file, then every unpacked resource against the loader's table)
+and puts them, with `ANOTHER.D81`, into `sdcard/` (`--out` for another folder, `--check-only` to only
+check); copy that folder's contents to the card's root. It has no download address of its own: you give the
+location of your copy. Exit code 0: the supported release; 2: another data set (still copied, unless
+`--strict`) or damaged files (not copied); 1: a file missing or another error.
+
 ## Start
 In BASIC 65: `MOUNT "ANOTHER.D81"`, then `DLOAD "ANOTHER"` and `RUN` (or `RUN "ANOTHER"`).
 The program reads the data files, unpacks them into attic RAM ("LOADING ...", "UNPACKING THE RESOURCES")
@@ -46,8 +53,10 @@ data in memory, the files on the card are not changed).
 - A few heavy frames are late: of the intro's 2,614 frames, 9 in Xemu (stock ROM 920413) and 5 on the test
   board (6 in NTSC) came at least one 20 ms step late, at most 2 steps; the intro took 152.06 s in Xemu
   and 152.12 s on the board (NTSC 152.11 s) instead of the original's 152.04 s.
-- Only the MS-DOS data set of the archive.org item "another_world_pc" (MEMLIST.BIN of 2,940 bytes) was
-  tested. Other MS-DOS data sets load (the loader only notes a different MEMLIST.BIN) but are untested.
+- Only one MS-DOS data set was tested, the supported release: the 1991 floppy version (French / English,
+  MEMLIST.BIN of 2,940 bytes) that the loader's table and `getdata.py` describe. Other MS-DOS data sets
+  load (the loader notes a different MEMLIST.BIN and marks each differing resource with `!`) but are
+  untested; damaged files stop the loader.
 - PAL and NTSC: the game reads the video standard at start and times its 20 ms steps from the frame
   length of either (PAL 864 x 624, NTSC 858 x 526 pixel-clock ticks at 27 MHz).
 - The slice clock counts frames with the CPU's frame counter $D7FA, which stock cores have from release
