@@ -9,6 +9,7 @@ in this repository: you need the MS-DOS version's data files.
 sound on the MEGA65's audio DMA channels, the CPU at 40.5 MHz, the original's frame timing and its music.
 How to build, what goes on the SD card, how to start it, what was tested and how to report a problem:
 [NATIVE.md](NATIVE.md).
+To install the released binary on a MEGA65 (no building needed): [INSTALL.md](INSTALL.md).
 
 ## VERA build (MEGA65 core with a VERA-compatible extension)
 `make TARGET=m65`: the 45GS02 port for a MEGA65 core that carries a VERA-compatible video / sound extension.

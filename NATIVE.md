@@ -8,6 +8,8 @@ other MEGA65 build, which uses a VERA-compatible core extension.)
 No game data comes with it. You need your own copy of the MS-DOS version of Another World
 (Out of This World).
 
+To install the released binary step by step (stock MEGA65, no building): [INSTALL.md](INSTALL.md).
+
 ## What goes on the SD card
 - `ANOTHER.D81` (this build's disk image: only the program `ANOTHER`), or the program file
   `bin/m65n/ANOTHER.PRG` on a disk image of your own.
@@ -59,8 +61,8 @@ data in memory, the files on the card are not changed).
   untested; damaged files stop the loader.
 - PAL and NTSC: the game reads the video standard at start and times its 20 ms steps from the frame
   length of either (PAL 864 x 624, NTSC 858 x 526 pixel-clock ticks at 27 MHz).
-- The slice clock counts frames with the CPU's frame counter $D7FA, which stock cores have from release
-  0.96 on; older cores are not supported.
+- The slice clock counts frames with the CPU's frame counter $D7FA (stock cores have it since release
+  0.95). Cores older than release 0.96 are untested and not supported.
 - Xemu itself shows differences that do not come from this build: the rightmost picture column is half
   covered by the border, red values are one step lower, and it ignores the VIC-III attribute bit for
   16-colour characters (the build switches it off; on hardware it made the picture blink).
