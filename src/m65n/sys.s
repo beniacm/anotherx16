@@ -6,8 +6,11 @@
 ; length in 27 MHz pixel-clock ticks per interrupt and takes out SLICE_TICKS = 540,000 (20 ms) per slice;
 ; each slice runs the sound module's m65_audio_tick once (0..2 per frame). Frame lengths of the stock core
 ; (release 0.96 .. 0.97.2, src/vhdl/frame_generator.vhdl, progressive: $D031 bit 0 = 0):
-;   PAL  863 ticks x 624 lines = 538,512 (49.97 frames/s)  -- 50 Hz VIC-II timing
-;   NTSC 858 ticks x 526 lines = 451,308 (59.83 frames/s)
+;   PAL  864 ticks x 624 lines = 539,136 (50.080 frames/s)  -- 50 Hz VIC-II timing
+;   NTSC 858 ticks x 526 lines = 451,308 (59.826 frames/s)
+; The raster line is the counter x = 0 .. frame_width - 1 (864 for PAL, generic of pixel_driver.vhdl); the
+; 863 of cv_x (frame_width - 1 - (frame_height mod 2)) is the composite-video counter only. Measured on the
+; board 2026-12-11: PAL 50.077-50.083 frames/s, NTSC 59.825; Xemu: PAL line 32 us (31,250 Hz = 27 MHz / 864).
 ; The 27 MHz pixel clock and the 40.5 MHz CPU clock come from the same MMCM (native/sound/NOTES.md).
 ; Flip: the main program asks for a flip (screen RAM pointer $D061, optional palette) with a deadline in
 ; slices (flip_dl); the interrupt performs it in the first frame whose slice count has reached the deadline,
@@ -35,7 +38,7 @@
 .ifndef SLICE_TICKS
 SLICE_TICKS = 540000		; (test builds may override it: the time log's failing control)
 .endif
-TPF_PAL  = 863 * 624
+TPF_PAL  = 864 * 624
 TPF_NTSC = 858 * 526
 RASTER   = 251
 
