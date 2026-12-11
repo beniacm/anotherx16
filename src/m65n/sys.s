@@ -392,6 +392,7 @@ done:	rts
 ; VIC registers saved / restored (offsets from $D000)
 vregs:	.byte $11, $16, $18, $20, $21, $31, $54, $58, $59, $5E, $60, $61, $62, $63, $64, $65, $70, $5D
 VREGS = * - vregs
+VR_D031 = 5			; index of $31 in vregs
 
 ; ---------------------------------------------------------------------------------------------------------
 ; VIC-IV: 16-colour (NCM) 20 x 25 cells of 16 x 8 pixels, 16-bit character numbers (native/video/NOTES.md;
@@ -403,8 +404,9 @@ VREGS = * - vregs
 	ora #$80		; HOTREG on while the VIC-II registers are written
 	sta $D05D
 	lda $D031
-	and #$76		; H640, V400, interlace off (FAST kept)
-	sta $D031
+	and #$40		; FAST kept; H640, ATTR, BPM, V400, H1280, MONO, INT off. ATTR (bit 5, left on by
+	sta $D031		; BASIC 65): with it the hardware reads colour byte $1F as blink + colour $0F (NCM
+				; picture blinks, C64 palette); Xemu ignores it (board run 2026-12-11)
 	lda #$1B
 	sta $D011
 	lda #$C8
@@ -427,7 +429,8 @@ VREGS = * - vregs
 	sta $D064		; colour RAM offset of the cell attributes (layout.inc)
 	lda #>(CRAM_ATTR - $FF80000)
 	sta $D065
-	sta $D070		; palettes: all bank 0
+	lda #0
+	sta $D070		; palettes: all bank 0 (MAPEDPAL, BTPALSEL, SPRPALSEL, ABTPALSEL)
 	lda #$10
 	sta $D020		; border = game colour 0
 	sta $D021
@@ -754,6 +757,8 @@ m65_exit_error:			; (resource errors of upstream code: not used by the native re
 	sta $D310,x
 	dex
 	bpl :-
+	lda saved + VR_D031	; $D031 as found (ATTR, H640, ...)
+	sta $D031
 	; ROM banks 2-3 back from attic
 	ldx #0
 	lda #0
