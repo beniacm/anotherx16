@@ -11,11 +11,13 @@
 #
 # Rasterisation rule (DOS engine as reverse-engineered in "raw"): see NOTES.md in native/ref and the
 # function fill_polygon below. Font and strings come from src/text.s (the port's table); the font is the
-# original game's 8x8 font (the commented block in text.s) unless --font port.
+# original game's 8x8 font (the commented block in text.s) unless --font port. --text-src FILE reads another
+# text.s; --target x16|m65|m65n takes that build's branch of .ifdef / .ifndef blocks in the string table
+# (default x16; the native build has its own platform credit, ids $186-$188).
 #
 # Usage: awref.py DATADIR [--part N] [--until-part M] [--max-s S] [--input JSON|FILE] [--edges]
 #          [--frame N[,N..]] [--time MS[,MS..]] [--every K] [--out DIR] [--marks FILE] [--font orig|port]
-#          [--stats FILE]
+#          [--stats FILE] [--text-src FILE] [--target x16|m65|m65n]
 #   Frames are numbered by blit (op $10) from 0 in the run; --time picks the frame on screen at VM time MS
 #   (the last blit at or before MS). Output per frame: fNNNNN.png (RGB, palette applied), fNNNNN.bin
 #   (64000 colour indices, row-major), fNNNNN.pal (16 x RGB bytes), with --edges fNNNNN.edge.png (white =
@@ -41,6 +43,8 @@ VARIANT = os.environ.get('AWREF_VARIANT', '')
 # variables the port's init_engine sets (src/engine.s)
 INIT_VARS = ((0xBC, 0x10), (0xC6, 0x80), (0xF2, 4000), (0xDC, 33), (0xE4, 20), (0x54, 1))
 VAR_SCROLL_Y = 0xF9
+# symbols each build defines (makefile, m65n.mk), for the conditional blocks of the string table
+TARGET_DEFS = {'x16': (), 'm65': ('TARGET_M65',), 'm65n': ('TARGET_M65', 'TARGET_M65N')}
 
 
 def s16(v):
@@ -48,8 +52,10 @@ def s16(v):
     return v - 0x10000 if v & 0x8000 else v
 
 
-def load_text(path, which='orig'):
-    """Font (96 glyphs x 8 bytes, from ' ') and strings {id: bytes} from the port's src/text.s."""
+def load_text(path, which='orig', target='x16'):
+    """Font (96 glyphs x 8 bytes, from ' ') and strings {id: bytes} from the port's src/text.s; in the
+    string table only the lines of `target`'s branch of .ifdef / .ifndef / .else / .endif blocks."""
+    defs = TARGET_DEFS[target]
     src = open(path, encoding='latin-1').read().split('\n')
     i0 = next(i for i, l in enumerate(src) if l.strip().startswith('game_font:'))
     i1 = next(i for i, l in enumerate(src) if l.strip().startswith('strings:'))
@@ -67,11 +73,24 @@ def load_text(path, which='orig'):
     font = bytes(orig if which == 'orig' else port)
     assert len(font) == 768, len(font)
     strings = {}
+    cond = []                                 # one flag per open conditional block: its branch is taken
     for l in src[i1 + 1:]:
         s = l.strip()
         if s.startswith('.segment'):
             break
-        if not s.startswith('.byte'):
+        w = s.split(';')[0].split()
+        if w and w[0] in ('.ifdef', '.ifndef'):
+            cond.append((w[1] in defs) == (w[0] == '.ifdef'))
+            continue
+        if w and w[0] == '.else':
+            cond[-1] = not cond[-1]
+            continue
+        if w and w[0] == '.endif':
+            cond.pop()
+            continue
+        if w and w[0].startswith('.if'):
+            raise ValueError('text.s: unsupported conditional: ' + s)
+        if not s.startswith('.byte') or not all(cond):
             continue
         toks, k, body = [], 0, s[5:]
         while k < len(body):
@@ -567,8 +586,8 @@ def parse_input(arg):
     return lambda t: next((b for a, e, b in sched if a <= t < e), 0)
 
 
-def make_vm(datadir, part=1, edges=False, font='orig', text_src=TEXT_S, input_arg=None):
-    fnt, strs = load_text(text_src, font)
+def make_vm(datadir, part=1, edges=False, font='orig', text_src=TEXT_S, input_arg=None, target='x16'):
+    fnt, strs = load_text(text_src, font, target)
     vid = Video(fnt, strs, edges)
     vm = RefVM(awvm.Data(datadir), vid)
     if input_arg:
@@ -602,7 +621,8 @@ def main():
     times = sorted(float(x) for x in opt('--time', '').split(',') if x)
     every = int(opt('--every', 0))
     os.makedirs(out, exist_ok=True)
-    vm = make_vm(a[0], part, '--edges' in a, opt('--font', 'orig'), opt('--text-src', TEXT_S), opt('--input'))
+    vm = make_vm(a[0], part, '--edges' in a, opt('--font', 'orig'), opt('--text-src', TEXT_S), opt('--input'),
+                 opt('--target', 'x16'))
     saved = []
 
     # simple, exact --time handling: render, and before each blit save the previous one if a time falls
