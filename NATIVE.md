@@ -68,12 +68,11 @@ data in memory, the files on the card are not changed).
 
 ## Reporting a problem
 Please open an issue on this fork's GitHub page with: the MEGA65 board (R3, R4, R5, R6), the core version
-(the MEGA65's start screen or the freezer's MEGAINFO page), PAL or NTSC, what you saw, and the status block
-of the run. To read the status block while the game still runs (it shows what the game counted: frames,
-late frames, the part), do not leave the game first: press MEGA + TAB (the MEGA65's Matrix Mode monitor),
-type `m200` RETURN and `m210` RETURN (the serial monitor's memory command), copy the two lines it prints
-(addresses 00000200 and 00000210), then MEGA + TAB again to go back. After RUN/STOP, BASIC overwrites
-part of $0200 as soon as you type, so read it before.
+(the MEGA65's start screen or the freezer's MEGAINFO page), PAL or NTSC, and what you saw. If you can,
+add the game's status block (what it counted: frames, late frames, the part): memory $0200-$021F, read
+while the game still runs, for example with the Matrix Mode monitor (MEGA + TAB, `m200` and `m210`,
+MEGA + TAB again). That way of reading it has not been tried on hardware yet; after RUN/STOP, BASIC
+overwrites part of $0200 as soon as you type.
 
 ## Build
 - cc65 at git 79018fd42 (`ca65 --cpu 4510`; ca65 "V2.19 - Git 79018fd42"), GNU make, Python 3.
