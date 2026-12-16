@@ -105,6 +105,9 @@ ke:	.res 2
 lmx:	.res 2            ; fast rows: largest left x of the segment
 rcnt:	.res 2            ; fast rows: rows to do
 kh:	.res 1
+kl:	.res 2
+kq:	.res 1
+dum_x:	.res 64            ; target of the dummy slot 320 (X <= 56)
 
 .segment "FILLCODE"
 
@@ -809,11 +812,13 @@ rows:	; rows above the picture: walk without drawing
 	lda hy + 1
 	bpl :+
 	jmp negr
-:	lda mode                ; solid / blend: the fast rows when the whole segment allows them
+:	lda mode                ; solid / blend: the row loops of fastseg
 	cmp #2
 	beq vis
+.ifdef DBG_NOROWS
+	jmp vis
+.endif
 	jsr fastseg
-	bcs vis                 ; (carry set: not eligible)
 	lda hy                  ; hy = 400: polygon done
 	cmp #<400
 	bne :+
@@ -934,71 +939,176 @@ nospan:	jsr adv
 	jmp seg
 .endproc
 
-; the row loops: X = r8 (kept), rcnt rows (>= 1); MODE 0 solid, 1 blend
-.macro ROWS name, MODE, SL, SH, SH1, cur, spatch
-.proc name
-rloop:	; exit slot = kb + 1 (kb = bytes 2-3 of c2)
-	ldy c2 + 2
-	lda c2 + 3
+; ---- one row's span from the edges L (left) and R (right) in 16.16 form (X = int part, bytes 2-3), with
+; L <= R: drawn when R >= 0 and L <= 639; span [max(L, 0), min(R + 1, 639)]. Right end: R >= 639 -> last full
+; byte 319, no tail; else last full byte kl = R >> 1, tail (low nibble of byte kl + 1) when R is odd. Left:
+; L < 0 -> first full byte 0; else head (high nibble of byte L >> 1) when L is odd, first full byte
+; (L + 1) >> 1. Full bytes kf..kl through the block (exit slot kl + 1). X = r8 kept.
+.macro BODY L, R, MODE, SL, SH, SH1, cur, spatch
+	.local rn, rc, lft, lpos, lok, ev, go, done, jv, t1, t2, h1, h2
+	lda R + 3               ; R < 0 -> none
+	jmi done
+	lda L + 3               ; L > 639 -> none (L < 0: clamp)
+	bmi lft
+	cmp #>640
+	bcc lft
+	jne done
+	lda L + 2
+	cmp #<640
+	jcs done
+lft:	; right end
+	lda R + 3
+	cmp #>639
+	bcc rn
+	bne rc
+	lda R + 2
+	cmp #<639
+	bcc rn
+rc:	lda #<319
+	sta kl
+	lda #>319
+	sta kl + 1
+	bra lpos
+rn:	lda R + 3
+	lsr
+	sta kl + 1
+	lda R + 2
+	ror
+	sta kl
+	bcc lpos                ; R even: no tail
+	tay
+	lda kl + 1
 	iny
 	bne :+
 	inc
-:	cpy cur
-	bne chg
-	cmp cur + 1
-	beq same
-chg:	jsr spatch
-same:	; tail: X_b odd -> byte kb + 1, low nibble
-	bit c2 + 1
-	bpl nt
-	ldy c2 + 2
-	lda c2 + 3
-	iny
-	bne :+
-	inc
-:	jsr nibaddr
+:	asl                     ; tail nibble: byte kl + 1, low nibble (address from the tables)
+	asl
+	asl
+	clc
+	adc nhi,y
+	sta t1 + 2
+	sta t2 + 2
+	lda nlo,y
+	sta t1 + 1
+	sta t2 + 1
+t1:	lda $FFFF,x
 .if MODE = 0
-	jsr ntail_s
+	and #$F0
+	ora ccl
 .else
-	jsr ntail_b
+	ora #$08
 .endif
-nt:	; head: X_a odd -> byte ka, high nibble; first full byte ka + 1
-	ldy c1 + 2
-	lda c1 + 3
-	bit c1 + 1
-	bpl ev
+t2:	sta $FFFF,x
+lpos:	; left end
+	lda L + 3
+	bpl lok
+	ldy #0                  ; L < 0: first full byte 0
+	lda #0
+	bra ev
+lok:	lsr
 	sta kh
-	jsr nibaddr
+	lda L + 2
+	ror
+	tay                     ; Y = ka low, kh = ka high
+	lda kh
+	bcc ev                  ; L even: first full byte ka
+	asl                     ; head nibble: byte ka, high nibble
+	asl
+	asl
+	clc
+	adc nhi,y
+	sta h1 + 2
+	sta h2 + 2
+	lda nlo,y
+	sta h1 + 1
+	sta h2 + 1
+h1:	lda $FFFF,x
 .if MODE = 0
-	jsr nhead_s
+	and #$0F
+	ora cch
 .else
-	jsr nhead_b
+	ora #$80
 .endif
+h2:	sta $FFFF,x
 	lda kh
 	iny
 	bne ev
 	inc
-ev:	; full bytes kf (Y / A) .. kb: none when kf > kb
-	cmp c2 + 3
+ev:	; kf (Y / A) <= kl ?
+	cmp kl + 1
 	bcc go
-	bne skip
-	cpy c2 + 2
+	jne done
+	cpy kl
 	beq go
-	bcs skip
+	jcs done
 go:	sta kh
+	phy
+	ldy kl                  ; exit slot kl + 1
+	lda kl + 1
+	iny
+	bne :+
+	inc
+:	cpy cur
+	bne :+
+	cmp cur + 1
+	beq :++
+:	jsr spatch
+:	ply
 	lda SL,y
-	sta j + 1
+	sta jv + 1
 	lda kh
 	beq :+
 	lda #SH1
 :	clc
 	adc SH,y
-	sta j + 2
+	sta jv + 2
 .if MODE = 0
 	lda cc
 .endif
-j:	jsr $FFFF
-skip:	; both edges one row on (c' form, steps patched in)
+jv:	jsr $FFFF
+done:
+.endmacro
+
+; ---- the rows of a segment (solid / blend): R = min(hrem, 400 - hy) rows from hy >= 0, edges c1 / c2 (16.16)
+; with the steps s1 / s2; per row the span by the rule of walk (ordered rows: BODY c1, c2; crossed rows:
+; drawn when c1 <= 639 and c2 >= 0, span [c2, c1 + 1]). X = r8.
+.macro ROWS name, MODE, SL, SH, SH1, cur, spatch
+.proc name
+rloop:	sec                     ; c2 - c1 < 0 (signed 16) -> crossed
+	lda c2 + 2
+	sbc c1 + 2
+	lda c2 + 3
+	sbc c1 + 3
+	bvc :+
+	eor #$80
+:	jmi cross
+	BODY c1, c2, MODE, SL, SH, SH1, cur, spatch
+	jmp radv
+cross:	lda c2 + 3              ; c2 < 0 -> none
+	jmi radv
+	lda c1 + 3              ; c1 > 639 -> none (c1 > c2 >= 0 here)
+	cmp #>640
+	bcc :+
+	jne radv
+	lda c1 + 2
+	cmp #<640
+	jcs radv
+:	BODY c2, c1, MODE, SL, SH, SH1, cur, spatch
+radv:	; both edges one row on
+.ifdef QADV
+	stx r8
+	clc
+	LDQ c1
+	ADCQ s1
+	STQ c1
+	clc
+	LDQ c2
+	ADCQ s2
+	STQ c2
+	ldz #0
+	ldx r8
+	jmp qdone
+.endif
 	clc
 	lda c1
 fa0_:	adc #0
@@ -1025,8 +1135,7 @@ fb2_:	adc #0
 	lda c2 + 3
 fb3_:	adc #0
 	sta c2 + 3
-	; next row: offset + 8, band + 1 after 8 rows
-	txa
+qdone:	txa                     ; next row: offset + 8, band + 1 after 8 rows
 	clc
 	adc #8
 	tax
@@ -1053,84 +1162,9 @@ nband:	lda band
 ROWS rows_s, 0, s3l, s3h, 3, cur_s, spatch_s
 ROWS rows_b, 1, s8l, s8h, 8, cur_b, spatch_b
 
-; ---- fast rows of one segment (solid / blend). Eligible when hy >= 0 (done by the caller) and over the
-; whole segment the left edge stays in 0..639, the right edge in 0..638 and left <= right (bounds: start and
-; start + dx of each edge). Then: edges and steps as c' = c >> 1 (exact: steps are multiples of 4, the
-; fraction's bit 0 never changes), R = min(hrem, 400 - hy) rows, row by row: right end X_b + 1 -> last full
-; byte kb = X_b >> 1 (tail nibble: byte kb + 1 low when X_b is odd), left X_a -> head nibble (byte ka high,
-; X_a odd), full bytes through the block. Carry clear: done (hy advanced, hrem = 0 or hy = 400); carry set:
-; not eligible (nothing changed).
+; ---- rows of the current segment through rows_s / rows_b (hy >= 0, mode solid or blend): R = min(hrem,
+; 400 - hy); hy += R, hrem -= R
 .proc fastseg
-	; bounds of the left edge: xa0 = int c1, xa1 = xa0 + dxl, both 0..639; lmx = max
-	lda c1 + 2
-	sta tt
-	lda c1 + 3
-	sta tt + 1
-	jsr in639
-	jcs no
-	clc
-	lda tt
-	adc dxl
-	sta tt + 2
-	lda tt + 1
-	adc dxl + 1
-	sta tt + 3
-	lda tt + 2
-	ldx tt + 3
-	sta tt
-	stx tt + 1
-	jsr in639
-	jcs no
-	bit dxl + 1             ; lmx = xa0 + dxl if dxl >= 0, else xa0
-	bmi :+
-	lda tt + 2
-	sta lmx
-	lda tt + 3
-	sta lmx + 1
-	bra rb
-:	lda c1 + 2
-	sta lmx
-	lda c1 + 3
-	sta lmx + 1
-rb:	; right edge: 0..638 at both ends; rmn = min
-	lda c2 + 2
-	sta tt
-	lda c2 + 3
-	sta tt + 1
-	jsr in638
-	jcs no
-	clc
-	lda tt
-	adc dxr
-	sta tt + 2
-	lda tt + 1
-	adc dxr + 1
-	sta tt + 3
-	lda tt + 2
-	ldx tt + 3
-	sta tt
-	stx tt + 1
-	jsr in638
-	jcs no
-	bit dxr + 1             ; rmn = xb0 + dxr if dxr < 0, else xb0
-	bpl :+
-	lda tt + 2
-	sta tt
-	lda tt + 3
-	sta tt + 1
-	bra ord
-:	lda c2 + 2
-	sta tt
-	lda c2 + 3
-	sta tt + 1
-ord:	lda tt                  ; lmx <= rmn ?
-	cmp lmx
-	lda tt + 1
-	sbc lmx + 1
-	bcs yes
-no:	sec
-	rts
-yes:	; R = min(hrem, 400 - hy) -> rcnt; hy += R
 	sec
 	lda #<400
 	sbc hy
@@ -1149,129 +1183,66 @@ yes:	; R = min(hrem, 400 - hy) -> rcnt; hy += R
 	sta rcnt
 	lda hrem + 1
 	sta rcnt + 1
-:	clc
-	lda hy
-	adc rcnt
-	sta hy
+:	; band and row offset of the first row
 	lda hy + 1
-	adc rcnt + 1
-	sta hy + 1
-	sec                     ; hrem -= R
-	lda hrem
-	sbc rcnt
-	sta hrem
-	lda hrem + 1
-	sbc rcnt + 1
-	sta hrem + 1
-	; band and row of the first row (hy - R)
-	sec
-	lda hy
-	sbc rcnt
-	sta tt
-	lda hy + 1
-	sbc rcnt + 1
 	lsr
-	lda tt
+	lda hy
 	ror
 	lsr
 	lsr
 	cmp band
 	beq :+
 	jsr mapband
-:	lda tt
+:	lda hy
 	and #7
 	asl
 	asl
 	asl
 	sta r8
-	; c' = c >> 1, s' = s >> 1 (arithmetic), steps into the immediates of the row loops
-	lda c1 + 3
-	cmp #$80
-	ror c1 + 3
-	ror c1 + 2
-	ror c1 + 1
-	ror c1
-	lda c2 + 3
-	cmp #$80
-	ror c2 + 3
-	ror c2 + 2
-	ror c2 + 1
-	ror c2
-	lda s1 + 3
-	cmp #$80
-	ror
-	sta rows_s::fa3_ + 1
-	sta rows_b::fa3_ + 1
-	lda s1 + 2
-	ror
-	sta rows_s::fa2_ + 1
-	sta rows_b::fa2_ + 1
-	lda s1 + 1
-	ror
-	sta rows_s::fa1_ + 1
-	sta rows_b::fa1_ + 1
+	clc
+	lda hy
+	adc rcnt
+	sta hy
+	lda hy + 1
+	adc rcnt + 1
+	sta hy + 1
+	sec
+	lda hrem
+	sbc rcnt
+	sta hrem
+	lda hrem + 1
+	sbc rcnt + 1
+	sta hrem + 1
+	; the steps into both loops' immediates
 	lda s1
-	ror
 	sta rows_s::fa0_ + 1
 	sta rows_b::fa0_ + 1
-	lda s2 + 3
-	cmp #$80
-	ror
-	sta rows_s::fb3_ + 1
-	sta rows_b::fb3_ + 1
-	lda s2 + 2
-	ror
-	sta rows_s::fb2_ + 1
-	sta rows_b::fb2_ + 1
-	lda s2 + 1
-	ror
-	sta rows_s::fb1_ + 1
-	sta rows_b::fb1_ + 1
+	lda s1 + 1
+	sta rows_s::fa1_ + 1
+	sta rows_b::fa1_ + 1
+	lda s1 + 2
+	sta rows_s::fa2_ + 1
+	sta rows_b::fa2_ + 1
+	lda s1 + 3
+	sta rows_s::fa3_ + 1
+	sta rows_b::fa3_ + 1
 	lda s2
-	ror
 	sta rows_s::fb0_ + 1
 	sta rows_b::fb0_ + 1
+	lda s2 + 1
+	sta rows_s::fb1_ + 1
+	sta rows_b::fb1_ + 1
+	lda s2 + 2
+	sta rows_s::fb2_ + 1
+	sta rows_b::fb2_ + 1
+	lda s2 + 3
+	sta rows_s::fb3_ + 1
+	sta rows_b::fb3_ + 1
 	ldx r8
 	lda mode
-	beq solid
-	jsr rows_b
-	bra back
-solid:	jsr rows_s
-back:	; c = c' << 1 (the fraction is set again at the next segment)
-	asl c1
-	rol c1 + 1
-	rol c1 + 2
-	rol c1 + 3
-	asl c2
-	rol c2 + 1
-	rol c2 + 2
-	rol c2 + 3
-	clc
-	rts
-
-; tt (16-bit signed) in 0..639 / 0..638: carry clear, else set
-in639:	lda tt + 1
-	bmi out
-	cmp #>640
-	bcc ok
-	bne out
-	lda tt
-	cmp #<640
-	bcs out
-ok:	clc
-	rts
-out:	sec
-	rts
-in638:	lda tt + 1
-	bmi out
-	cmp #>639
-	bcc ok
-	bne out
-	lda tt
-	cmp #<639
-	bcs out
-	clc
-	rts
+	beq :+
+	jmp rows_b
+:	jmp rows_s
 .endproc
 
 ; ---- nibble address of byte (Y = k low, A = k high 0/1) -> np; keeps X, Y
@@ -1329,49 +1300,32 @@ in638:	lda tt + 1
 	rts
 .endproc
 
-; ---- exit slot of a block: Y = new slot low, A = high (0..320): the old slot (cur) gets its opcode back,
-; the new one an RTS (320 = the block's own RTS: no patch); keeps X
-.macro SPATCH name, CUR, TL, TH, T1, OPC
+; ---- exit slot of a block: Y = new slot low, A = high (0..320): the old slot (address in the operand of
+; `old`) gets its opcode back, the new one an RTS (slot 320 is a dummy slot behind the block); keeps X, Y
+.macro SPATCH name, CUR, TL, TH, T1, OPC, INIT
 .proc name
-	pha
-	phy
-	lda CUR + 1
-	ldy CUR
-	jsr addr
-	bcs :+
-	lda #OPC
-	sta (tt),z
-:	ply
-	pla
 	sty CUR
 	sta CUR + 1
-	jsr addr
-	bcs :+
-	lda #$60
-	sta (tt),z
-:	rts
-addr:	; tt = TL/TH[Y] + T1 * A; carry set for slot 320
-	cmp #1
-	bne :+
-	cpy #<320
-	beq x320
-:	sta tt + 3
+	sta kq
+	lda #OPC
+old:	sta INIT                ; (operand: the slot patched now; at first the dummy slot 320)
 	lda TL,y
-	sta tt
-	lda tt + 3
+	sta old + 1
+	sta new + 1
+	lda kq
 	beq :+
 	lda #T1
 :	clc
 	adc TH,y
-	sta tt + 1
-	clc
-	rts
-x320:	sec
+	sta old + 2
+	sta new + 2
+	lda #$60
+new:	sta INIT
 	rts
 .endproc
 .endmacro
-SPATCH spatch_s, cur_s, s3l, s3h, 3, $9D
-SPATCH spatch_b, cur_b, s8l, s8h, 8, $BD
+SPATCH spatch_s, cur_s, s3l, s3h, 3, $9D, blk_s + 3 * 320
+SPATCH spatch_b, cur_b, s8l, s8h, 8, $BD, blk_b + 8 * 320
 
 ; ---- both edges one row on (32 bits); clobbers A X Y, Z = 0
 .proc adv
@@ -1971,12 +1925,18 @@ cur_c:	.word 320
 blk_s:	.repeat 320, k
 	sta $8000 + (k >> 3) * 64 + (k & 7), x
 	.endrepeat
+	rts                     ; slot 320 (dummy: patched with STA dum_x,X / RTS like the others)
+	.word dum_x
 	rts
 blk_b:	.repeat 320, k
 	lda $8000 + (k >> 3) * 64 + (k & 7), x
 	ora #$88
 	sta $8000 + (k >> 3) * 64 + (k & 7), x
 	.endrepeat
+	rts                     ; slot 320 (dummy)
+	.word dum_x
+	ora #$88
+	sta dum_x, x
 	rts
 blk_c:	.repeat 320, k
 	lda $6000 + (k >> 3) * 64 + (k & 7), x
@@ -2011,16 +1971,17 @@ q4l:	.repeat 256, d
 q4h:	.repeat 256, d
 	.byte >(4 * ($4000 / (d + (d < 2) * (2 - d))))
 	.endrepeat
-; MAP: 10 * band (256-byte units), page 0's band for block 3 ((PAGE0 + band * 2560 - $6000) >> 8, enable)
-m10l:	.repeat 50, b
+; MAP: 10 * band (256-byte units), page 0's band for block 3 ((PAGE0 + band * 2560 - $6000) >> 8, enable);
+; 51 entries: the row loops map band 50 after the last row (harmless: nothing is written there)
+m10l:	.repeat 51, b
 	.byte <(10 * b)
 	.endrepeat
-m10h:	.repeat 50, b
+m10h:	.repeat 51, b
 	.byte >(10 * b)
 	.endrepeat
-p0l:	.repeat 50, b
+p0l:	.repeat 51, b
 	.byte <(((PAGE0_BASE - $6000) >> 8) + 10 * b)
 	.endrepeat
-p0h:	.repeat 50, b
+p0h:	.repeat 51, b
 	.byte $80 | (>(((PAGE0_BASE - $6000) >> 8) + 10 * b) & $0F)
 	.endrepeat
