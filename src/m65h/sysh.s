@@ -827,6 +827,24 @@ m65_exit_error:			; (resource errors of upstream code: not used by the native re
 	lda #$00
 	sta $D641
 	clv
+	; K325T extension off again (the hypervisor's reset below does not clear XCTL; board 2026-12-16)
+	lda #$F0
+	sta fp0
+	lda #$71
+	sta fp0+1
+	lda #$FD
+	sta fp0+2
+	lda #$0F
+	sta fp0+3
+	ldz #0
+	.byte $EA, $B2, fp0	; lda [fp0],z
+	and #$FE
+	.byte $EA, $92, fp0	; sta [fp0],z
+	; CPU back to 40.5 MHz ($D7E2 bit 0: the 81 MHz opt-in, POKE $D7E2,1 before RUN; the hypervisor's reset
+	; keeps it)
+	lda $D7E2		; m65-ok: K325T clock switch (this build runs on the K325T only)
+	and #$FE
+	sta $D7E2
 	; the hypervisor's reset (DOS trap $D640, A = $7E: reset_entry, HYPPO 0.95 .. 0.97.2): the machine
 	; starts as after pressing the reset button
 	lda #$7E
