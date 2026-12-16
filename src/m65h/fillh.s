@@ -1624,27 +1624,18 @@ co:	jmp ncopy_hi
 
 ; ---- np = $8000 + (k >> 3) * 64 + (k & 7) for k = ka (0..319); keeps X, Y
 .proc naddr
-	lda ka + 1              ; k >> 3 = (ka+1 : ka) >> 3 -> c (0..39); c * 64 = hi (c >> 2), lo (c & 3) << 6
-	lsr
-	lda ka
-	ror
-	lsr
-	lsr                     ; c
-	sta tt + 2
-	lsr
-	lsr
-	ora #$80
+	phy
+	ldy ka
+	lda ka + 1
+	asl
+	asl
+	asl
+	clc
+	adc nhi,y
 	sta np + 1
-	lda tt + 2
-	ror
-	ror
-	ror
-	and #$C0
-	sta tt + 2
-	lda ka
-	and #7
-	ora tt + 2
+	lda nlo,y
 	sta np
+	ply
 	rts
 .endproc
 
@@ -1837,73 +1828,28 @@ SPAN span_c, HEAD_C, TAIL_C, SLOT_C
 
 .proc slot_s
 	; exit: slot ke + 1 (320 = the block's own RTS: nothing to patch)
-	clc
-	lda ke
-	adc #1
-	sta tt
+	ldy ke
 	lda ke + 1
-	adc #0
-	cmp cur_s + 1
+	iny
 	bne :+
-	ldx tt
-	cpx cur_s
+	inc
+:	cpy cur_s
+	bne :+
+	cmp cur_s + 1
 	beq same
-:	tax
-	lda tt
-	jsr exit_s
-same:	lda kf
-	ldx kf + 1
-	MUL3
-	clc
-	lda tt
-	adc #<blk_s
+:	jsr spatch_s
+same:	ldy kf
+	lda s3l,y
 	sta jv + 1
-	lda tt + 1
-	adc #>blk_s
+	lda kf + 1
+	beq :+
+	lda #3
+:	clc
+	adc s3h,y
 	sta jv + 2
 	ldx r8
 	lda cc
 jv:	jmp $FFFF
-.endproc
-; A / X = new exit slot (0..320): old slot back to STA abs,X ($9D), new slot := RTS
-.proc exit_s
-	pha
-	phx
-	lda cur_s
-	ldx cur_s + 1
-	cpx #>320
-	bne :+
-	cmp #<320
-	beq nores
-:	MUL3
-	clc
-	lda tt
-	adc #<blk_s
-	sta r1 + 1
-	lda tt + 1
-	adc #>blk_s
-	sta r1 + 2
-	lda #$9D
-r1:	sta $FFFF
-nores:	plx
-	pla
-	sta cur_s
-	stx cur_s + 1
-	cpx #>320
-	bne :+
-	cmp #<320
-	beq done
-:	MUL3
-	clc
-	lda tt
-	adc #<blk_s
-	sta r2 + 1
-	lda tt + 1
-	adc #>blk_s
-	sta r2 + 2
-	lda #$60
-r2:	sta $FFFF
-done:	rts
 .endproc
 
 ; blend: 8-byte slots (LDA abs,X / ORA #$88 / STA abs,X)
@@ -1919,71 +1865,27 @@ done:	rts
 	sta tt + 1
 .endmacro
 .proc slot_b
-	clc
-	lda ke
-	adc #1
-	sta tt
+	ldy ke
 	lda ke + 1
-	adc #0
-	cmp cur_b + 1
+	iny
 	bne :+
-	ldx tt
-	cpx cur_b
+	inc
+:	cpy cur_b
+	bne :+
+	cmp cur_b + 1
 	beq same
-:	tax
-	lda tt
-	jsr exit_b
-same:	lda kf
-	ldx kf + 1
-	MUL8
-	clc
-	lda tt
-	adc #<blk_b
+:	jsr spatch_b
+same:	ldy kf
+	lda s8l,y
 	sta jv + 1
-	lda tt + 1
-	adc #>blk_b
+	lda kf + 1
+	beq :+
+	lda #8
+:	clc
+	adc s8h,y
 	sta jv + 2
 	ldx r8
 jv:	jmp $FFFF
-.endproc
-.proc exit_b
-	pha
-	phx
-	lda cur_b
-	ldx cur_b + 1
-	cpx #>320
-	bne :+
-	cmp #<320
-	beq nores
-:	MUL8
-	clc
-	lda tt
-	adc #<blk_b
-	sta r1 + 1
-	lda tt + 1
-	adc #>blk_b
-	sta r1 + 2
-	lda #$BD
-r1:	sta $FFFF
-nores:	plx
-	pla
-	sta cur_b
-	stx cur_b + 1
-	cpx #>320
-	bne :+
-	cmp #<320
-	beq done
-:	MUL8
-	clc
-	lda tt
-	adc #<blk_b
-	sta r2 + 1
-	lda tt + 1
-	adc #>blk_b
-	sta r2 + 2
-	lda #$60
-r2:	sta $FFFF
-done:	rts
 .endproc
 
 ; copy: 6-byte slots (LDA $6000 + o,X / STA $8000 + o,X)
