@@ -118,3 +118,8 @@ clean:
 ifeq ($(TARGET),m65n)
 include m65n.mk
 endif
+
+# Another World 640x400 (K325T 1 MB chip RAM extension): its own rules, see m65h.mk and HIRES.md
+ifeq ($(TARGET),m65h)
+include m65h.mk
+endif
