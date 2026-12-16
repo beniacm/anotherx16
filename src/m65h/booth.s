@@ -33,9 +33,14 @@ IMG_LEN   = __VEC_FILEOFFS__ + 6 - __IMGA_FILEOFFS__
 CHROUT    = $FFD2
 
 .ifdef M65N_PATCH
-LDR_FLAGS = LDR_F_PATCH
+LDR_FLAGS_P = LDR_F_PATCH
 .else
-LDR_FLAGS = 0
+LDR_FLAGS_P = 0
+.endif
+.ifdef M65N_CODESCREEN
+LDR_FLAGS = LDR_FLAGS_P		; the original protection screen (as release m65-native-v0.1)
+.else
+LDR_FLAGS = LDR_FLAGS_P | LDR_F_SKIP	; default: the protection screen is skipped (loader.s)
 .endif
 
 .segment "LOADADDR"

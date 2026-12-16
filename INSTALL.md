@@ -75,16 +75,16 @@ Disks and Disk Images": hold RESTORE, press `0`, choose the file, RETURN, then F
 then type `RUN "ANOTHER"`. That way was not tried for this release.
 
 ## 4. The code wheel
-As the original, the game first asks for the code from the code wheel that came with the game: "SELECT
-SYMBOLS CORRESPONDING TO THE POSITION ... ON THE CODE WHEEL". Look up the position on your code wheel,
-choose the four symbols with the cursor keys (or the joystick) and the action key, then choose OK. A wrong
-code shows `ERROR` and the game stays there: press RUN/STOP and start again from step 3. The released
-program keeps this check; a build option of the source switches it off (see NATIVE.md, "Build").
+Builds from the source after 2026-12-16 start the game directly: the original's protection screen is
+skipped (NATIVE.md, "The protection screen"); you still need your own original data files.
+The release m65-native-v0.1 still asks for the code wheel that came with the game: look up the position on
+your code wheel, choose the four symbols with the cursor keys (or the joystick) and the action key, then OK.
+A wrong code shows `ERROR`: press RUN/STOP and start again from step 3.
 
 ## 5. Playing
 - Cursor keys move (also the MEGA65's own left and up keys); SPACE, Z or ALT is the action key; RETURN
   also works as action / start. A joystick in port 2 or port 1 works too: directions, fire = action.
-- `S` switches the sound off and on. `C` opens the game's code screen (codes for later levels).
+- `S` switches the sound off and on. `C` opens the game's password screen (access codes for later levels).
 - PAL or NTSC: the game runs at the original speed with either video mode.
 - RUN/STOP leaves the game: the MEGA65 restarts and mounts its default disk image again, so you see the
   Intro Disk menu or the BASIC 65 start screen.

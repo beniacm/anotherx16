@@ -1107,6 +1107,9 @@ differs:
 status:	ldy #3
 	sta (bp_s),y
 	; optional patch of resource $15 (after the check, as upstream's unpacker writes it)
+.ifndef M65N_CODESCREEN
+	jsr skip_patch		; (the protection screen skipped: only for the known release's resource $15)
+.endif
 	lda flags
 	and #LDR_F_PATCH
 	beq nopatch
@@ -1165,6 +1168,54 @@ nopatch:
 none:	clc
 	rts
 .endproc
+
+.ifndef M65N_CODESCREEN
+; LDR_F_SKIP: resource $15 (part 0) of the known release: the protection task (task 20, $02CE: CALL $004A, then
+; the code screen from $02D1) jumps straight to the success handler $0CED, the code the original runs after
+; two correct code-wheel rounds (and the target of upstream's patch): logo, credits, then part 1 (the intro).
+; 3 bytes changed ($02D1: 0E 00 07 FILL 0 7 -> 07 0C ED JMP $0CED); the status byte gets LDR_ST_PATCHED.
+.proc skip_patch
+	lda flags
+	and #LDR_F_SKIP
+	beq done
+	lda bp_res
+	cmp #PATCH_RES
+	bne done
+	ldy #3
+	lda (bp_s),y
+	cmp #LDR_ST_KNOWN
+	bne done
+	clc
+	lda bp_p
+	adc #<SKIP_AT
+	sta bp_u
+	lda bp_p+1
+	adc #>SKIP_AT
+	sta bp_u+1
+	lda bp_p+2
+	adc #0
+	sta bp_u+2
+	lda bp_p+3
+	adc #0
+	sta bp_u+3
+	ldz #0
+	lda #$07
+	STAF bp_u
+	inz
+	lda #$0C
+	STAF bp_u
+	inz
+	lda #$ED
+	STAF bp_u
+	ldz #0
+	ldy #3
+	lda (bp_s),y
+	ora #LDR_ST_PATCHED
+	sta (bp_s),y
+done:	rts
+.endproc
+SKIP_AT = $02D1
+.endif
 
 ; patch bytes into the buffer at bp_p (+ PATCH_AT)
 .proc apply_patch

@@ -3,7 +3,8 @@
 `TARGET=m65h` builds a 640 x 400 version of the native MEGA65 build (`NATIVE.md`): the game's polygons are
 drawn from its vector data at twice the resolution in both directions, so edges and diagonals are finer.
 Text and the 320 x 200 title pictures are shown with each pixel doubled. Sound, timing, controls and the
-data files are those of the native build.
+data files are those of the native build. As there, the original's protection screen is skipped
+(`M65N_CODESCREEN=1` builds it back in); you still need your own original data files.
 
 It needs the extension of the QMTech K325T MEGA65 core: 1 MB chip RAM (XCTL `$FFD71F0` bit 0, switched on by
 the program). On a MEGA65 without it the program prints

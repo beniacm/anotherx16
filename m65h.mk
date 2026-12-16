@@ -4,7 +4,7 @@
 #
 #   make TARGET=m65h [M65FLAGS="-D ..."]   bin/m65h/ANOTHERH.PRG (640x400; needs the K325T 1 MB chip RAM)
 #       options as m65n.mk (M65N_START_PART, M65N_STOPAT, M65N_SNAPLIST + M65NSNAP, M65N_TIMELOG, M65N_PACE_REL,
-#       M65N_PATCH); -D CTRL_NOEXT=1: the filler without the right-end extension (failing control only)
+#       M65N_PATCH, M65N_CODESCREEN); -D CTRL_NOEXT=1: the filler without the right-end extension (failing control only)
 #   make TARGET=m65h m65hd81       bin/m65h/ANOTHERH.D81: a disk image holding only the program (as ANOTHERH)
 #   make TARGET=m65h filltesth     bin/m65h/FTHA.PRG .. FTHC.PRG: the filler's board test (src/m65h/filltesth.s)
 #

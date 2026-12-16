@@ -3,7 +3,8 @@
 # GPL-3.0-or-later (see LICENSE). The X16 and VERA builds are not touched by anything here.
 #
 #   make TARGET=m65n [M65FLAGS="-D ..."] [M65NFILL=fill]   bin/m65n/ANOTHER.PRG (the game, native)
-#       options (M65FLAGS): -D M65N_PATCH=1 (loader applies upstream's optional patch of resource $15),
+#       options (M65FLAGS): -D M65N_CODESCREEN=1 (the original protection screen; default: skipped, loader.s),
+#       -D M65N_PATCH=1 (loader applies upstream's optional patch of resource $15),
 #       -D M65N_START_PART=n (test builds: start part n), -D M65N_PACE_REL=1 (relative pacing, the original's),
 #       -D M65N_TIMELOG=1 (measurement builds: per-blit time log in attic RAM $8400000, layout.inc)
 #       GENFLAGS="--detune F" / "--tempo F": deliberately wrong sound tables (failing controls only)

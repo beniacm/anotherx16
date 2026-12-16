@@ -32,6 +32,8 @@
 .global ldr_putc		; (provided by the caller)
 
 LDR_F_PATCH     = $01		; apply upstream's optional patch of resource $15 (off by default)
+LDR_F_SKIP      = $02		; skip the protection screen: resource $15 (part 0's bytecode) $02D1 := JMP $0CED,
+				; only when the resource equals the known release's (default; M65N_CODESCREEN=1: off)
 
 ; status byte in ldr_results
 LDR_ST_NODATA   = 0

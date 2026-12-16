@@ -28,22 +28,21 @@ location of your copy. Exit code 0: the supported release; 2: another data set (
 In BASIC 65: `MOUNT "ANOTHER.D81"`, then `DLOAD "ANOTHER"` and `RUN` (or `RUN "ANOTHER"`).
 The program reads the data files, unpacks them into attic RAM ("LOADING ...", "UNPACKING THE RESOURCES")
 and starts the game. In the Xemu emulator the game starts about 8 s after `RUN`. On the test board (see
-"Tested on") the code screen came 18 s after `RUN`, but that board's SD card is served by a Linux module
+"Tested on") the first picture came 18 s after `RUN`, but that board's SD card is served by a Linux module
 over SPI and its attic RAM is DDR3: a stock MEGA65 reads its own card into HyperRAM, so its start-up time
 will differ. If a file is missing or does not match, the program says which one and returns to BASIC.
 
-## The code screen
-The game starts as the original does, with its protection screen: "SELECT SYMBOLS CORRESPONDING TO THE
-POSITION ... ON THE CODE WHEEL". You need the code wheel of your original game: choose the four symbols
-with the cursor keys and the action key, then OK. A wrong code shows "ERROR"; leave with RUN/STOP and start
-again. Then the logo, the credits and the intro follow.
-Upstream offers an optional patch of the game's data that accepts any symbols. This build leaves it off by
-default; `make TARGET=m65n M65FLAGS="-D M65N_PATCH=1"` builds it in (the loader then patches the
-data in memory, the files on the card are not changed).
+## The protection screen
+The game starts directly with the logo, the credits and the intro: the original's protection screen (the
+code wheel) is skipped. The loader changes 3 bytes of the game's part-0 bytecode in memory (resource $15,
+offset $02D1: a jump to the handler the original runs after a correct code), only when that resource is the
+known release's; the files on the card are not changed. You still need your own original data files.
+`make TARGET=m65n M65FLAGS="-D M65N_CODESCREEN=1"` builds the original screen back in (that build equals
+release m65-native-v0.1); with it, `-D M65N_PATCH=1` adds upstream's patch that accepts any symbols.
 
 ## Controls
 - Keyboard: cursor keys (also the MEGA65's own left and up keys); action on SPACE, Z or ALT; RETURN
-  (action / start); `S` sound on / off; `C` the game's code screen (codes for later levels).
+  (action / start); `S` sound on / off; `C` the game's password screen (access codes for later levels).
 - Joystick in port 2 or port 1: directions, fire = action.
 - RUN/STOP leaves the game. The exit is a machine reset through the hypervisor: the default disk image
   (MEGA65.D81 on the SD card) is mounted again, so a card whose MEGA65.D81 starts a menu shows that menu,
@@ -91,7 +90,7 @@ overwrites part of $0200 as soon as you type.
   `make TARGET=m65n m65nd81` -> `bin/m65n/ANOTHER.D81`.
 - `make TARGET=m65n m65ncheck`: a static check that the code only uses stock MEGA65 registers and memory
   (`scripts/m65n/iocheck.py`).
-- Options (`M65FLAGS="-D ..."`): `M65N_PATCH=1` (see above), `M65N_PACE_REL=1` (frame timing relative to
+- Options (`M65FLAGS="-D ..."`): `M65N_CODESCREEN=1`, `M65N_PATCH=1` (see above), `M65N_PACE_REL=1` (frame timing relative to
   the previous frame, as the original; the default keeps an absolute timeline), test builds
   (`M65N_START_PART`, `M65N_STOPAT`, `M65N_TIMELOG`, ...: see `m65n.mk`).
 - `make` (TARGET=x16) still builds upstream's X16 release byte for byte (`scripts/m65/check_x16.sh`).
