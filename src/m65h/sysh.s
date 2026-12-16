@@ -408,7 +408,7 @@ done:	rts
 .endproc
 
 ; VIC registers saved / restored (offsets from $D000)
-vregs:	.byte $11, $16, $18, $20, $21, $31, $54, $58, $59, $5E, $60, $61, $62, $63, $64, $65, $70, $5D
+vregs:	.byte $11, $16, $18, $20, $21, $31, $4C, $4D, $54, $58, $59, $5E, $60, $61, $62, $63, $64, $65, $70, $5D
 VREGS = * - vregs
 VR_D031 = 5			; index of $31 in vregs
 
@@ -426,15 +426,33 @@ VR_D031 = 5			; index of $31 in vregs
 	sta $D05D
 	lda $D031
 	and #$40		; FAST kept; ATTR, BPM, H1280, MONO, INT off
-	ora #$88		; H640 + V400
+	ora #$08		; V400, H320 first: there the text starts at the left border
 	sta $D031
 	lda #$1B
+	sta $D011
+	lda #$C8
+	sta $D016
+	lda $D04C		; TEXTXPOS of H320
+	sta txp
+	lda $D04D
+	and #$0F
+	sta txp+1
+	lda $D031
+	ora #$80		; H640: the recompute starts the text 2 pixels left of the border (VIC-III
+	sta $D031		; $D016 compatibility delta), which hides the picture's first 2 pixels (board probe
+	lda #$1B		; 2026-12-16); the H320 position shows all 640 (cols 42-681 of the capture)
 	sta $D011
 	lda #$C8
 	sta $D016
 	lda $D05D
 	and #$7F		; HOTREG off: keep what follows
 	sta $D05D
+	lda txp
+	sta $D04C
+	lda $D04D
+	and #$F0
+	ora txp+1
+	sta $D04D
 	lda $D054
 	ora #%00000101		; CHR16 + FCLRHI (NCM from colour RAM bit 3); VFAST kept
 	sta $D054
@@ -575,6 +593,7 @@ screen:
 	rts
 cb:	.word 0
 cn:	.word 0
+txp:	.word 0
 sc_lo:	.byte <SCR1, <SCR2
 sc_mi:	.byte >SCR1, >SCR2
 sc_hi:	.byte ^SCR1, ^SCR2
